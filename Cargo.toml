@@ -1,9 +1,11 @@
 [package]
 name = "textura"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 description = "Seeded, tileable PBR textures from small material programs"
 license = "MIT OR Apache-2.0"
+keywords = ["pbr", "textures", "procedural", "tileable", "mcp"]
+categories = ["command-line-utilities", "game-development", "graphics"]
 repository = "https://github.com/fabian-becker/textura"
 readme = "README.md"
 
