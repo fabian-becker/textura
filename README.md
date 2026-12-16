@@ -57,6 +57,12 @@ Listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io)
 as `io.github.fabian-becker/textura` — MCP Registry name:
 `mcp-name: io.github.fabian-becker/textura`.
 
+<a href="https://glama.ai/mcp/servers/fabian-becker/textura"><img src="https://glama.ai/mcp/servers/fabian-becker/textura/badges/score.svg" alt="Textura MCP server on Glama" height="20"></a>
+
+On [Glama](https://glama.ai/mcp/servers/fabian-becker/textura) you can browse the
+server's tools and check its quality score, and test it online with the
+[MCP Inspector](https://glama.ai/mcp/inspector) before installing it.
+
 The server accepts both discovery-first (`server/discover` with request metadata)
 and initialize-first clients. Hermes can use its default `protocol: auto`; no
 legacy override is required. Restart the server after rebuilding the binary.
