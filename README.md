@@ -53,6 +53,10 @@ zero are caught during rendering. Run tests with `cargo test --locked`.
 
 ## One-call MCP workflow
 
+Listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io)
+as `io.github.fabian-becker/textura` — MCP Registry name:
+`mcp-name: io.github.fabian-becker/textura`.
+
 The server accepts both discovery-first (`server/discover` with request metadata)
 and initialize-first clients. Hermes can use its default `protocol: auto`; no
 legacy override is required. Restart the server after rebuilding the binary.

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.fabian-becker/textura",
+  "title": "Textura",
+  "description": "Seeded, tileable PBR textures from small material programs, CPU-only",
+  "version": "1.0.2",
+  "websiteUrl": "https://github.com/fabian-becker/textura",
+  "repository": {
+    "url": "https://github.com/fabian-becker/textura",
+    "source": "github",
+    "id": "1499339039"
+  },
+  "icons": [
+    {
+      "src": "https://raw.githubusercontent.com/fabian-becker/textura/main/docs/icon.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "packages": [
+    {
+      "registryType": "cargo",
+      "identifier": "textura",
+      "version": "1.0.2",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        },
+        {
+          "type": "positional",
+          "valueHint": "out_root",
+          "isRequired": true,
+          "format": "filepath",
+          "description": "Existing directory where baked materials and exported target files are written. A new single folder name is created per bake."
+        }
+      ]
+    }
+  ]
+}

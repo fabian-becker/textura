@@ -1,6 +1,6 @@
 [package]
 name = "textura"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2024"
 description = "Seeded, tileable PBR textures from small material programs"
 license = "MIT OR Apache-2.0"
