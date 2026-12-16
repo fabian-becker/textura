@@ -1,0 +1,19 @@
+[package]
+name = "textura"
+version = "1.0.0"
+edition = "2024"
+description = "Seeded, tileable PBR textures from small material programs"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["mcp"]
+mcp = ["dep:base64", "dep:rmcp", "dep:schemars", "dep:serde", "dep:tokio"]
+
+[dependencies]
+png = "0.18.1"
+base64 = { version = "0.22", optional = true }
+rmcp = { version = "3.15.0", features = ["transport-io"], optional = true }
+schemars = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+tokio = { version = "1", features = ["rt"], optional = true }
+serde_json = { version = "1", features = ["float_roundtrip"] }

@@ -1,0 +1,8 @@
+// Veined limestone
+seed = 71
+cloud = fbm(4, 6)
+veins = wave(3, 1, cloud * 1.65)
+thin = smoothstep(0.94, 1, veins)
+cream = mix("#aca49c", "#fff5df", cloud)
+pbr(albedo=mix(cream, "#554a45", thin * 0.8), height=0.5 - thin * 0.07,
+    roughness=0.19 + cloud * 0.10, strength=0.002)

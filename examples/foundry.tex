@@ -1,0 +1,18 @@
+// Pressed steel plates. Relief drives edge polishing and recessed rust.
+seed = 36
+steel = preset("steel")
+rust = preset("rust")
+plate = bricks(4, 3, 0.045, 0.065)
+grit = fbm(24, 4)
+damage = scratches(11, 0.035, -28) + scratches(7, 0.027, 23)
+h = plate * 0.55 + steel.height * 0.5 - damage * 0.07
+ridge = curvature(h, 0.012)
+stain = fbm(5, 5) + (0.5 - ridge) * 1.8 + (grit - 0.5) * 0.25
+oxide = smoothstep(0.52, 0.63, stain) * (1 - clamp(damage))
+polish = clamp(damage + (ridge - 0.5) * 3)
+bare = surface(albedo=mix(steel.albedo, "#dcdee0", polish), metallic=1,
+               height=h, roughness=steel.roughness + 0.12 - polish * 0.2)
+scale = surface(albedo=rust.albedo, height=h + (rust.height - 0.42) * 0.4,
+                roughness=rust.roughness)
+metal = layer(bare, scale, oxide)
+pbr(metal, strength=0.019, ao=occlusion(metal.height, 0.036, 0.03))

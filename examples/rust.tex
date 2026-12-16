@@ -1,0 +1,9 @@
+// Oxidized steel: one mask controls all four channels
+seed = 91
+fine = fbm(40, 3)
+corrosion = fbm(5, 5) + (fine - 0.5) * 0.28
+rust = smoothstep(0.46, 0.54, corrosion)
+oxide = mix("#582410", "#cf742e", fine)
+base = mix("#616d79", "#a1abb0", fine)
+pbr(albedo=mix(base, oxide, rust), height=0.4 + rust * fine * 0.35,
+    roughness=0.27 + rust * 0.60, metallic=1 - rust, strength=0.009)

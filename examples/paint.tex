@@ -1,0 +1,11 @@
+// Worn enamel over brushed metal with an embossed dot pattern.
+seed = 51
+dust = fbm(32, 3)
+scuff = fbm(6, 5) + (dust - 0.5) * 0.23
+rivet = dots(6, 6, 0.14, 0.07)
+stripe = threshold(0.12, wave(3, 3, 0))
+steel = surface(albedo=mix("#6f7376", "#d0d5da", dust), metallic=1, roughness=0.24, height=0.26)
+paint = surface(albedo=mix("#e6bc55", "#225e66", stripe), height=steel.height + 0.08, roughness=0.48)
+head = surface(albedo=steel.albedo, height=0.68, roughness=0.33, metallic=1)
+enamel = layer(steel, paint, smoothstep(0.33, 0.39, scuff))
+pbr(layer(enamel, head, rivet), strength=0.018)

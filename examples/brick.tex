@@ -1,0 +1,12 @@
+// Weathered red brick
+seed = 42
+brick = bricks(8, 4, 0.065, 0.085)
+grain = fbm(48, 3)
+wear = fbm(5, 5)
+mask = smoothstep(0.02, 0.42, brick + (grain - 0.5) * 0.16)
+clay = mix("#783726", "#cb7650", brick.id)
+stone = mix("#82796b", "#c3b9a5", grain)
+face = clay * (0.62 + 0.45 * grain + 0.28 * wear)
+relief = brick * 0.70 + grain * 0.13 + wear * 0.12
+pbr(albedo=mix(stone, face, mask), height=relief,
+    roughness=0.56 + grain * 0.32, strength=0.015)

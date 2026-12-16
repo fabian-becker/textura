@@ -1,0 +1,10 @@
+// Worn slate paving on sand. Each tile has a stable color and height.
+seed = 2026
+grit = fbm(32, 4)
+shift = (fbm(6, 4) - 0.5) * 0.025
+cell = voronoi(7, shift, (noise(13) - 0.5) * 0.018)
+edge = smoothstep(0.018, 0.115, cell + (grit - 0.5) * 0.045)
+tone = mix("#364451", "#9aa7ad", cell.id) * (0.73 + grit * 0.48)
+sand = surface(albedo=mix("#493c2d", "#bfa782", grit), height=0.16 + grit * 0.13, roughness=0.95)
+slate = surface(albedo=tone, height=0.64 + cell.id * 0.13 + grit * 0.05, roughness=0.42 + grit * 0.3)
+pbr(layer(sand, slate, edge), strength=0.018)

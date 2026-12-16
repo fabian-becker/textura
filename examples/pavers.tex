@@ -1,0 +1,14 @@
+// Eroded aggregate, with noise-guided edge wear.
+seed = 19
+base = preset("concrete")
+aggregate = fbm(27, 4)
+blocks = bricks(6, 3, 0.035, 0.08)
+chipped = erode(blocks, 0.003)
+relief = slope_blur(chipped, aggregate, 0.014)
+edge = curvature(relief, 0.008)
+tint = mix("#a0927d", "#d1c9b8", blocks.id)
+stone = mix(base.albedo, tint, 0.36) + (edge - 0.5) * 0.48
+h = relief * 0.60 + base.height * 0.35 + aggregate * 0.05
+pbr(albedo=mix("#574c41", stone, smoothstep(0.05, 0.47, relief)),
+    height=h, roughness=base.roughness, strength=0.018,
+    ao=occlusion(h, 0.025, 0.032))

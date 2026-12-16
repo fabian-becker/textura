@@ -1,0 +1,61 @@
+# Textura quick reference
+
+Send a complete program each time. Example:
+
+```text
+seed = 12
+h = fbm(6, 5)
+base = surface(albedo="#b8bac0", roughness=0.25, metallic=1)
+coat = surface(albedo="#995228", height=h, roughness=0.85)
+pbr(layer(base, coat, smoothstep(0.45, 0.52, h)), strength=0.01)
+```
+
+Optional seed (u32), then immutable assignments in dependency order, then one pbr.
+No semicolons. Use // comments, "#RRGGBB" colors, 0.5 not .5, + - * / and parentheses.
+Scalar fields broadcast to RGB; operators are component-wise and RGB math uses the
+encoded color numbers. Generator counts and settings are literal constants or
+variables bound to literals. Noise and pattern fields repeat across the UV tile.
+
+Limits: source up to 64 KiB, 512 graph nodes including constants and defaults.
+Sizes: 16..4096 pixels square (default 256); use a few pixels per smallest feature.
+Noise calls with identical inputs share the same pattern. Values clamp to 0..1
+at export.
+
+- pbr(albedo=color, height=0, roughness=0.5, metallic=0, strength=0.01).
+  Only albedo is required. Strength scales normals, not height, in 0..1.
+- Optional ao=occlusion(h, 0.03, 0.02) on pbr writes ao.png. White is open.
+- surface(...) takes the same named channels except strength and ao. Read s.albedo,
+  s.height, s.roughness, s.metallic. layer(base, coat, mask) mixes all four
+  channels (0 base, 1 coat). Nest layers or name them. Finish with pbr(s)
+  or pbr(s, strength=0.02). Normals derive from the final height.
+- preset("steel"), preset("rust"), preset("concrete") return surfaces.
+- noise(scale), fbm(scale, octaves): integer scale 1..4096, octaves 1..10.
+- directional_noise(xCells,yCells): independent counts 1..4096. Try (5,128)
+  for brushed metal.
+- scratches(n,width,degrees): n×n tapered lines. n=1..512, half-width
+  0.001..0.25 cell, -360..360 clockwise degrees. Try scratches(9,0.04,30).
+- Wrapped scalar filters: erode(h,r) shrinks peaks; slope_blur(h,guide,r)
+  smears uphill; curvature(h,r) is 0.5 on flats, higher on ridges;
+  occlusion(h,r,depth) estimates visibility with depth 0..1. Constant radius
+  0 < r <= 0.25 in tile widths. Neighborhoods wrap on both axes; a radius below
+  one pixel loses detail. At most 16 input fields or 512 MiB cached (a 4096²
+  field takes 64 MiB).
+- bricks(evenRows, columns, gap, bevel): relief; b.id for per-brick variation.
+  Rows 2..512, columns 1..512. Gap >= 0, bevel > 0, gap + 2*bevel <= 1.
+- voronoi(scale) or voronoi(scale, dx, dy) with scalar UV offsets. Returns
+  F2-F1 in cell units (zero on borders); c.id is a seeded per-cell value and
+  c.distance is distance to nearest site. Scale 1..4096.
+- checker(evenColumns, evenRows), dots(columns, rows, radius, feather):
+  counts 1..4096, 0 < feather <= radius <= 0.5 in cell units.
+- wave(x, y, phase): integer frequencies -4096..4096, scalar phase in turns.
+- mix(a,b,mask), smoothstep(low,high,x) with low < high, threshold(cut,x)
+  (1 if x >= cut), min(a,b), max(a,b), abs(x), clamp(x). Mix clamps its scalar mask.
+- Preview: sphere, 2x2 repeat, albedo / normal, roughness, height.
+- Maps: albedo.png RGB8 sRGB; normal.png RGB8 tangent-space OpenGL +Y; height.png
+grayscale 16-bit, white high; roughness.png, metallic.png and optional ao.png
+grayscale 8-bit; preview.png; material.tex, the input source. All but albedo are
+non-color data.
+- MCP eval/export: give out a new folder name. target "orm" adds orm.png
+  (R=AO, G=roughness, B=metallic); "godot" also adds material.tres. To produce
+  textured.glb, set mesh to a UV-mapped Sculta GLB filename under the MCP root.
+  Set slot to an exact material name or omit it to replace all materials.
