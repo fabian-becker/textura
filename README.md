@@ -10,9 +10,16 @@ Python, GPU or background service is required at runtime.
 
 ![Brick: shaded sphere, tiling, albedo, normal, roughness, height](docs/brick.png)
 
+## Install
+
+Download a prebuilt binary for Windows, Linux or macOS from
+[GitHub releases](https://github.com/fabian-becker/textura/releases) — no Rust
+toolchain needed. Unzip it and put `textura` (`textura.exe`) on PATH. Each
+archive also contains `examples/`, `docs/language.md` and the licenses.
+
 ## Try it
 
-Build with stable Rust (edition 2024). From this directory:
+Or build with stable Rust (edition 2024). From a checkout:
 
 ```sh
 cargo build --release --locked

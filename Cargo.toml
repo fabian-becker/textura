@@ -4,6 +4,9 @@ version = "1.0.0"
 edition = "2024"
 description = "Seeded, tileable PBR textures from small material programs"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/fabian-becker/textura"
+homepage = "https://github.com/fabian-becker/textura"
+readme = "README.md"
 
 [features]
 default = ["mcp"]
