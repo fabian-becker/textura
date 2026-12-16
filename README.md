@@ -17,6 +17,9 @@ Download a prebuilt binary for Windows, Linux or macOS from
 toolchain needed. Unzip it and put `textura` (`textura.exe`) on PATH. Each
 archive also contains `examples/`, `docs/language.md` and the licenses.
 
+With a Rust toolchain: `cargo install textura` (add `--no-default-features`
+for a CLI-only build without the MCP server).
+
 ## Try it
 
 Or build with stable Rust (edition 2024). From a checkout:
