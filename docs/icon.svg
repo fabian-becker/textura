@@ -1,59 +1,102 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
   <title id="title">Textura</title>
-  <desc id="desc">Warm clay T with a cyan-to-violet normal-map echo on a dark tile</desc>
+  <desc id="desc">Warm clay material sphere on a dark tiled plate with a cyan-to-violet rim light</desc>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#223146"/>
-      <stop offset="0.46" stop-color="#121a26"/>
-      <stop offset="1" stop-color="#090d14"/>
+    <!-- tile background -->
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2b405d"/>
+      <stop offset="0.5" stop-color="#162334"/>
+      <stop offset="1" stop-color="#090f17"/>
     </linearGradient>
-    <radialGradient id="glow" cx="0.25" cy="0.16" r="0.9">
-      <stop offset="0" stop-color="#8fcfff" stop-opacity="0.16"/>
-      <stop offset="1" stop-color="#8fcfff" stop-opacity="0"/>
+    <radialGradient id="glowCool" cx="0.22" cy="0.14" r="0.85">
+      <stop offset="0" stop-color="#8fd0ff" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#8fd0ff" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="normal" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#7ce6ff"/>
-      <stop offset="0.55" stop-color="#6a8cff"/>
-      <stop offset="1" stop-color="#5a52d9"/>
-    </linearGradient>
-    <linearGradient id="clay" x1="0.08" y1="0" x2="0.92" y2="1">
-      <stop offset="0" stop-color="#ffd59e"/>
-      <stop offset="0.39" stop-color="#f5a25e"/>
-      <stop offset="0.78" stop-color="#e57643"/>
-      <stop offset="1" stop-color="#c95534"/>
-    </linearGradient>
-    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#fff4df" stop-opacity="0.24"/>
-      <stop offset="0.5" stop-color="#fff4df" stop-opacity="0"/>
-    </linearGradient>
-    <clipPath id="tclip">
-      <path d="M138 128H374Q406 128 406 160V198Q406 230 374 230H310V384Q310 416 278 416H234Q202 416 202 384V230H138Q106 230 106 198V160Q106 128 138 128Z"/>
+    <radialGradient id="glowWarm" cx="0.86" cy="0.94" r="0.62">
+      <stop offset="0" stop-color="#ff9a5c" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#ff9a5c" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="uv" width="64" height="64" patternUnits="userSpaceOnUse">
+      <path d="M64 0H0V64" fill="none" stroke="#ffffff" stroke-opacity="0.05" stroke-width="1.5"/>
+    </pattern>
+    <clipPath id="tileClip">
+      <rect x="16" y="16" width="480" height="480" rx="128"/>
     </clipPath>
-    <filter id="soft" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="10"/>
+
+    <!-- sphere shading -->
+    <radialGradient id="clayBall" cx="0.32" cy="0.24" r="0.94">
+      <stop offset="0" stop-color="#fffdf6"/>
+      <stop offset="0.06" stop-color="#fff0d2"/>
+      <stop offset="0.18" stop-color="#ffc98a"/>
+      <stop offset="0.38" stop-color="#f59555"/>
+      <stop offset="0.58" stop-color="#de6a3b"/>
+      <stop offset="0.76" stop-color="#b8442c"/>
+      <stop offset="0.9" stop-color="#7f2a22"/>
+      <stop offset="1" stop-color="#4d1714"/>
+    </radialGradient>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="126" y1="120" x2="386" y2="380">
+      <stop offset="0.782" stop-color="#7ce6ff" stop-opacity="0"/>
+      <stop offset="0.826" stop-color="#63e2ff" stop-opacity="0.62"/>
+      <stop offset="0.853" stop-color="#6d7bff" stop-opacity="1"/>
+      <stop offset="1" stop-color="#5a4fe8" stop-opacity="1"/>
+    </linearGradient>
+    <radialGradient id="ao" cx="0.5" cy="0.46" r="0.54">
+      <stop offset="0.66" stop-color="#150604" stop-opacity="0"/>
+      <stop offset="1" stop-color="#150604" stop-opacity="0.66"/>
+    </radialGradient>
+    <radialGradient id="bounce" cx="0.78" cy="0.86" r="0.42">
+      <stop offset="0" stop-color="#8fd0ff" stop-opacity="0.26"/>
+      <stop offset="1" stop-color="#8fd0ff" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grain" width="22" height="22" patternUnits="userSpaceOnUse">
+      <circle cx="5.5" cy="5.5" r="2" fill="#3a120b" fill-opacity="0.10"/>
+      <circle cx="16.5" cy="16.5" r="2" fill="#3a120b" fill-opacity="0.10"/>
+      <circle cx="6.9" cy="4.1" r="1.4" fill="#ffe7c4" fill-opacity="0.07"/>
+      <circle cx="17.9" cy="15.1" r="1.4" fill="#ffe7c4" fill-opacity="0.07"/>
+    </pattern>
+    <radialGradient id="grainFade" cx="0.32" cy="0.24" r="0.95">
+      <stop offset="0" stop-color="#000000"/>
+      <stop offset="0.42" stop-color="#000000"/>
+      <stop offset="0.8" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffffff"/>
+    </radialGradient>
+    <mask id="grainMask" maskUnits="userSpaceOnUse" x="120" y="110" width="272" height="280">
+      <rect x="120" y="110" width="272" height="280" fill="url(#grainFade)"/>
+    </mask>
+    <clipPath id="ballClip">
+      <circle cx="256" cy="246" r="132"/>
+    </clipPath>
+    <filter id="blur18" x="-50%" y="-120%" width="200%" height="340%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <filter id="blur9" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+    <filter id="blur5" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="5"/>
     </filter>
   </defs>
-
-  <rect x="18" y="18" width="476" height="476" rx="112" fill="url(#bg)"/>
-  <rect x="18" y="18" width="476" height="476" rx="112" fill="url(#glow)"/>
-  <rect x="19" y="19" width="474" height="474" rx="111" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="2"/>
-
-  <!-- Normal-map echo behind the albedo T -->
-  <g transform="translate(23 24)" fill="url(#normal)" opacity="0.98">
-    <path d="M138 128H374Q406 128 406 160V198Q406 230 374 230H310V384Q310 416 278 416H234Q202 416 202 384V230H138Q106 230 106 198V160Q106 128 138 128Z"/>
-  </g>
-  <g transform="translate(23 24)" fill="none" stroke="#b8f4ff" stroke-opacity="0.18" stroke-width="2">
-    <path d="M138 128H374Q406 128 406 160V198Q406 230 374 230H310V384Q310 416 278 416H234Q202 416 202 384V230H138Q106 230 106 198V160Q106 128 138 128Z"/>
-  </g>
-
-  <!-- Main clay T -->
-  <g>
-    <path d="M138 128H374Q406 128 406 160V198Q406 230 374 230H310V384Q310 416 278 416H234Q202 416 202 384V230H138Q106 230 106 198V160Q106 128 138 128Z" fill="url(#clay)"/>
-    <g clip-path="url(#tclip)">
-      <path d="M106 128H406V210C334 236 226 234 106 184Z" fill="url(#sheen)"/>
-      <path d="M106 128H406V136H106Z" fill="#fff8ea" opacity="0.36"/>
-      <path d="M310 230V416" stroke="#8d341d" stroke-opacity="0.22" stroke-width="2"/>
+    <rect x="16" y="16" width="480" height="480" rx="128" fill="url(#tile)"/>
+    <g clip-path="url(#tileClip)">
+      <rect x="16" y="16" width="480" height="480" fill="url(#uv)"/>
+      <rect x="16" y="16" width="480" height="480" fill="url(#glowCool)"/>
+      <rect x="16" y="16" width="480" height="480" fill="url(#glowWarm)"/>
     </g>
-    <path d="M138 128H374Q406 128 406 160V198Q406 230 374 230H310V384Q310 416 278 416H234Q202 416 202 384V230H138Q106 230 106 198V160Q106 128 138 128Z" fill="none" stroke="#ffe3bc" stroke-opacity="0.38" stroke-width="2"/>
-  </g>
+    <rect x="17" y="17" width="478" height="478" rx="127" fill="none" stroke="#ffffff" stroke-opacity="0.14" stroke-width="2"/>
+
+    <!-- contact shadow -->
+    <ellipse cx="258" cy="384" rx="126" ry="17" fill="#02050a" fill-opacity="0.72" filter="url(#blur18)"/>
+    <ellipse cx="256" cy="380" rx="68" ry="7" fill="#02050a" fill-opacity="0.72" filter="url(#blur9)"/>
+
+    <!-- material sphere -->
+    <circle cx="256" cy="246" r="132" fill="url(#bounce)"/>
+    <circle cx="256" cy="246" r="132" fill="url(#clayBall)"/>
+    <g clip-path="url(#ballClip)">
+      <rect x="124" y="114" width="264" height="264" fill="url(#grain)" mask="url(#grainMask)"/>
+      <circle cx="256" cy="246" r="132" fill="url(#ao)"/>
+      <circle cx="256" cy="246" r="132" fill="url(#rim)"/>
+    </g>
+    <ellipse cx="203" cy="180" rx="40" ry="26" transform="rotate(-32 203 180)" fill="#fff8ea" fill-opacity="0.5" filter="url(#blur9)"/>
+    <ellipse cx="198" cy="170" rx="12" ry="8" transform="rotate(-32 198 170)" fill="#fffdf6" fill-opacity="0.9" filter="url(#blur5)"/>
+    <circle cx="256" cy="246" r="132" fill="none" stroke="#ffe3bc" stroke-opacity="0.28" stroke-width="1.6"/>
 </svg>
