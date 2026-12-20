@@ -50,7 +50,8 @@ at export.
 - wave(x, y, phase): integer frequencies -4096..4096, scalar phase in turns.
 - mix(a,b,mask), smoothstep(low,high,x) with low < high, threshold(cut,x)
   (1 if x >= cut), min(a,b), max(a,b), abs(x), clamp(x). Mix clamps its scalar mask.
-- Preview: sphere, 2x2 repeat, albedo / normal, roughness, height.
+- Preview: lit sphere and lit 2x2 repeat, then captioned albedo, normal, height,
+  roughness, metallic and optional AO. Constant channels print their value.
 - Maps: albedo.png RGB8 sRGB; normal.png RGB8 tangent-space OpenGL +Y; height.png
 grayscale 16-bit, white high; roughness.png, metallic.png and optional ao.png
 grayscale 8-bit; preview.png; material.tex, the input source. All but albedo are

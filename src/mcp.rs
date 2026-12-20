@@ -262,19 +262,15 @@ impl Textura {
         self.run(move |session, _| session.tx(req.action)).await
     }
 }
-/// The mark clients may show for this server: the scalable SVG first, a 512x512 PNG for
-/// clients that cannot render SVG. Both are embedded as `data:` URIs, so the icons travel
-/// inside the binary instead of pointing at the checkout that built it.
+/// The mark clients may show for this server: a 256x256 PNG embedded as a `data:` URI,
+/// so the icon travels inside the binary instead of pointing at the checkout that built
+/// it, and stays small enough for every initialize response.
 fn server_icons() -> Vec<Icon> {
-    let svg = STANDARD.encode(include_str!("../docs/icon.svg"));
-    let png = STANDARD.encode(include_bytes!("../docs/icon.png"));
+    let png = STANDARD.encode(include_bytes!("../docs/icon-256.png"));
     vec![
-        Icon::new(format!("data:image/svg+xml;base64,{svg}"))
-            .with_mime_type("image/svg+xml")
-            .with_sizes(vec!["any".to_string()]),
         Icon::new(format!("data:image/png;base64,{png}"))
             .with_mime_type("image/png")
-            .with_sizes(vec!["512x512".to_string()]),
+            .with_sizes(vec!["256x256".to_string()]),
     ]
 }
 

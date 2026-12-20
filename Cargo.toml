@@ -1,6 +1,6 @@
 [package]
 name = "textura"
-version = "1.0.2"
+version = "1.1.0"
 edition = "2024"
 description = "Seeded, tileable PBR textures from small material programs"
 license = "MIT OR Apache-2.0"
@@ -8,6 +8,12 @@ keywords = ["pbr", "textures", "procedural", "tileable", "mcp"]
 categories = ["command-line-utilities", "game-development", "graphics"]
 repository = "https://github.com/fabian-becker/textura"
 readme = "README.md"
+# README images and local release folders are not needed to build; the MCP server
+# embeds docs/icon-256.png and docs/language.md.
+exclude = [
+    "docs/brick.png", "docs/foundry.png", "docs/slate.png", "docs/icon.png", "docs/icon.svg",
+    "docs/logo*", "docs/gallery/", "docs/functions/", "bin/", "out/",
+]
 
 [features]
 default = ["mcp"]

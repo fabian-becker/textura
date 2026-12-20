@@ -33,7 +33,7 @@ fn reproducible_stdin_exports_and_overwrite_guard() {
         assert_eq!(
             dimensions,
             if name == "preview" {
-                [102, 67]
+                [636, 483] // fixed-size contact sheet, five channel panels
             } else {
                 [32, 32]
             }

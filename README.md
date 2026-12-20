@@ -1,91 +1,121 @@
-# Textura
-
 <p align="center">
-  <img src="docs/logo.png" alt="Textura — procedural PBR textures" width="600">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.png">
+    <img src="docs/logo.png" alt="Textura — procedural PBR textures" width="520">
+  </picture>
 </p>
 
-A CPU-only Rust CLI and stdio MCP server for authoring seamless PBR textures in a single call.
-A material is a small program, not a series of editor commands. No Godot,
-Python, GPU or background service is required at runtime.
+<p align="center">
+  <a href="https://crates.io/crates/textura"><img src="https://img.shields.io/crates/v/textura.svg" alt="crates.io" height="20"></a>
+  <a href="https://github.com/fabian-becker/textura/releases"><img src="https://img.shields.io/github/v/release/fabian-becker/textura?label=binaries" alt="Release binaries" height="20"></a>
+  <a href="https://registry.modelcontextprotocol.io"><img src="https://img.shields.io/badge/MCP_Registry-textura-5a4fe8" alt="Official MCP Registry" height="20"></a>
+  <a href="https://glama.ai/mcp/servers/fabian-becker/textura"><img src="https://glama.ai/mcp/servers/fabian-becker/textura/badges/score.svg" alt="Textura MCP server on Glama" height="20"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue" alt="MIT or Apache-2.0" height="20"></a>
+</p>
 
-![Brick: shaded sphere, tiling, albedo, normal, roughness, height](docs/brick.png)
+**Seamless PBR textures from a few lines of code.** Textura is a CPU-only Rust CLI
+and stdio MCP server: a material is a small program, rendered in a single call into
+albedo, normal, height, roughness, metallic and optional AO maps. It needs no GPU,
+Godot, Python or background service at runtime.
+
+```text
+seed = 42
+brick = bricks(8, 4, 0.065, 0.085)
+grain = fbm(48, 3)
+wear = fbm(5, 5)
+mask = smoothstep(0.02, 0.42, brick + (grain - 0.5) * 0.16)
+clay = mix("#783726", "#cb7650", brick.id)
+stone = mix("#82796b", "#c3b9a5", grain)
+face = clay * (0.62 + 0.45 * grain + 0.28 * wear)
+relief = brick * 0.70 + grain * 0.13 + wear * 0.12
+pbr(albedo=mix(stone, face, mask), height=relief,
+    roughness=0.56 + grain * 0.32, strength=0.015)
+```
+
+<sub>[`examples/brick.tex`](examples/brick.tex) → `preview.png`:</sub>
+
+<img src="docs/brick.png" alt="Brick contact sheet: lit sphere, 2×2 tile, then albedo, normal, height, roughness and metallic" width="636">
+
+## Gallery
+
+Every sphere below is Textura's own preview of a recipe in [`examples/`](examples).
+Click one to open its source.
+
+<table>
+  <tr>
+    <td align="center"><a href="examples/brick.tex"><img src="docs/gallery/brick.png" width="170" alt="Weathered red brick" title="Weathered red brick"></a><br><b>brick</b></td>
+    <td align="center"><a href="examples/slate.tex"><img src="docs/gallery/slate.png" width="170" alt="Slate paving on sand" title="Slate paving on sand"></a><br><b>slate</b></td>
+    <td align="center"><a href="examples/foundry.tex"><img src="docs/gallery/foundry.png" width="170" alt="Pressed steel plates with rust" title="Pressed steel plates with rust"></a><br><b>foundry</b></td>
+    <td align="center"><a href="examples/rust.tex"><img src="docs/gallery/rust.png" width="170" alt="Oxidized steel" title="Oxidized steel"></a><br><b>rust</b></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="examples/marble.tex"><img src="docs/gallery/marble.png" width="170" alt="Veined limestone" title="Veined limestone"></a><br><b>marble</b></td>
+    <td align="center"><a href="examples/paint.tex"><img src="docs/gallery/paint.png" width="170" alt="Worn enamel over brushed metal" title="Worn enamel over brushed metal"></a><br><b>paint</b></td>
+    <td align="center"><a href="examples/pavers.tex"><img src="docs/gallery/pavers.png" width="170" alt="Eroded aggregate pavers" title="Eroded aggregate pavers"></a><br><b>pavers</b></td>
+    <td align="center" width="170"><a href="docs/functions.md"><b>Write your own →</b></a><br><br><sub>function gallery</sub></td>
+  </tr>
+</table>
 
 ## Install
 
-Download a prebuilt binary for Windows, Linux or macOS from
-[GitHub releases](https://github.com/fabian-becker/textura/releases) — no Rust
-toolchain needed. Unzip it and put `textura` (`textura.exe`) on PATH. Each
-archive also contains `examples/`, `docs/language.md` and the licenses.
+- **Prebuilt binary** for Windows, Linux or macOS from
+  [GitHub releases](https://github.com/fabian-becker/textura/releases). No Rust
+  toolchain needed. Unzip it and put `textura` (`textura.exe`) on PATH. Each archive
+  also contains `examples/`, `docs/language.md` and the licenses.
+- **With Rust:** `cargo install textura`. Add `--no-default-features` for a CLI-only
+  build without the MCP server.
 
-With a Rust toolchain: `cargo install textura` (add `--no-default-features`
-for a CLI-only build without the MCP server).
-
-## Try it
-
-Or build with stable Rust (edition 2024). From a checkout:
+## Quick start
 
 ```sh
-cargo build --release --locked
-cargo run --release -- check examples/brick.tex
-cargo run --release -- eval examples/brick.tex --size 256 --out out
+textura check examples/brick.tex
+textura eval examples/brick.tex --size 256 --out brick-v1
 ```
 
-The standalone executable is `target/release/textura` (`.exe` on Windows).
-With the binary on PATH, an agent can render without writing an input file:
+Open `brick-v1/preview.png`. Its top row is a lit sphere and a lit 2×2 repeat for
+spotting seams. Below them is a captioned strip of every exported channel. A constant
+channel shows its value, e.g. `METALLIC 0.00`, and a normal map without relief reads
+`FLAT`. The lighting is an approximation.
+
+An agent can render without writing an input file:
 
 ```sh
 echo 'pbr(albedo=mix("#493529", "#ab8361", fbm(5, 6)))' | textura eval - --out walnut
 ```
 
-Open `out/preview.png`: top row is a lit sphere, a 2×2 repeat and albedo;
-bottom row is the normal map, roughness and height. Lighting is an approximation.
-Edit `out/material.tex` and rerun with a **new output directory**. For example:
+Iterate by editing `brick-v1/material.tex` and rerunning into a **new** directory:
 
 ```sh
-textura eval out/material.tex --size 2048 --out brick-final
+textura eval brick-v1/material.tex --size 2048 --out brick-final
 ```
 
-The parent directory must exist. Textura refuses to reuse an output directory.
-Read outputs only after exit code 0; a failed bake or write may leave an incomplete
-directory. `textura example` prints a working script. `textura check FILE` checks
-syntax and types without sampling; field-dependent errors such as division by
-zero are caught during rendering. Run tests with `cargo test --locked`.
+- The parent directory must exist. Textura refuses to reuse an output directory.
+- Read outputs only after exit code 0. A failed bake or write may leave an
+  incomplete directory.
+- `textura example` prints a working script.
+- `check` validates syntax and types without sampling. Field-dependent errors such
+  as division by zero are caught during rendering.
 
-## One-call MCP workflow
+<details>
+<summary><b>Build from a checkout</b></summary>
 
-Listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io)
-as `io.github.fabian-becker/textura` — MCP Registry name:
-`mcp-name: io.github.fabian-becker/textura`.
+Stable Rust (edition 2024):
 
-<a href="https://glama.ai/mcp/servers/fabian-becker/textura"><img src="https://glama.ai/mcp/servers/fabian-becker/textura/badges/score.svg" alt="Textura MCP server on Glama" height="20"></a>
-
-On [Glama](https://glama.ai/mcp/servers/fabian-becker/textura) you can browse the
-server's tools and check its quality score, and test it online with the
-[MCP Inspector](https://glama.ai/mcp/inspector) before installing it.
-
-The server accepts both discovery-first (`server/discover` with request metadata)
-and initialize-first clients. Hermes can use its default `protocol: auto`; no
-legacy override is required. Restart the server after rebuilding the binary.
-
-The default build includes the server. For the smaller CLI-only executable use
-`cargo build --release --locked --no-default-features` instead. To run the server,
-create an empty output root once, then configure the client to launch the default
-binary with `mcp` and that existing directory. Replace `<repo>` with the absolute
-path to your checkout and drop `.exe` on other platforms. Example configuration:
-
-```json
-{
-  "mcpServers": {
-    "textura": {
-      "command": "<repo>/target/release/textura.exe",
-      "args": ["mcp", "<repo>/out"]
-    }
-  }
-}
+```sh
+cargo build --release --locked
+cargo run --release -- eval examples/brick.tex --size 256 --out out/brick
+cargo test --locked
 ```
 
-Call `eval` with these arguments to get an inline PNG **and** write a complete
-material in one request. Omit `out` for a memory-only preview.
+The executable is `target/release/textura` (`.exe` on Windows). To regenerate the
+README images, gallery, icon source and function thumbnails, run
+`cargo test --release -- --ignored docs_images`.
+
+</details>
+
+## MCP server
+
+One `eval` call returns an inline contact sheet **and** writes the complete material.
 
 ```json
 {
@@ -95,16 +125,109 @@ material in one request. Omit `out` for a memory-only preview.
 }
 ```
 
+Omit `out` for a memory-only preview.
+
 | Tool | Arguments and behavior |
 |---|---|
 | `eval` | `code`, optional `size` (256), optional `out`. Only successful renders replace the active source. |
-| `inspect` | No arguments. Returns the active program and [language reference](docs/language.md). |
+| `inspect` | No arguments. Returns the active program and the [language reference](docs/language.md). |
 | `export` | `out`, optional `size` (2048). Re-bakes the active program and returns a preview. |
 | `tx` | `action`: `checkpoint`, `rollback`, `undo` (8 prior sources), or `reset`. Never modifies exported files. |
 
-Each stdio process has its own in-memory history and one checkpoint. Sequential
-calls only: a concurrent render can return a busy error. Restarting clears state.
+Each stdio process has its own in-memory history and one checkpoint. Calls must be
+sequential: a concurrent render can return a busy error. Restarting clears state.
 `out` must be a new single folder name (1–80 ASCII letters, digits, `_` or `-`).
+
+<details>
+<summary><b>Client configuration</b></summary>
+
+Create an empty output root once, then configure the client to launch the binary with
+`mcp` and that existing directory:
+
+```json
+{
+  "mcpServers": {
+    "textura": {
+      "command": "textura",
+      "args": ["mcp", "/absolute/path/to/textura-out"]
+    }
+  }
+}
+```
+
+Use an absolute path to `textura.exe` (or `target/release/textura.exe`) if it isn't on
+PATH. The default build includes the server.
+
+The server accepts both discovery-first (`server/discover` with request metadata) and
+initialize-first clients. Hermes can use its default `protocol: auto`; no legacy
+override is required. Restart the server after rebuilding the binary.
+
+</details>
+
+Textura is listed in the [Official MCP Registry](https://registry.modelcontextprotocol.io)
+and on [Glama](https://glama.ai/mcp/servers/fabian-becker/textura). On Glama you can
+browse the tools and try them in the [MCP Inspector](https://glama.ai/mcp/inspector)
+before installing.
+<sub>mcp-name: io.github.fabian-becker/textura</sub>
+
+## Writing materials
+
+### Layers
+
+<img src="docs/slate.png" alt="Slate contact sheet: worn slate paving on sand" width="636">
+
+```text
+seed = 12
+h = fbm(6, 5)
+base = surface(albedo="#b8bac0", roughness=0.25, metallic=1)
+coat = surface(albedo="#995228", height=h, roughness=0.85)
+pbr(layer(base, coat, smoothstep(0.45, 0.52, h)), strength=0.01)
+```
+
+`surface` bundles albedo, height, roughness and metallic. `layer(base, coat, mask)`
+blends all four using one clamped mask: 0 selects base and 1 selects coat. Nest
+layers or read a named surface's fields (e.g. `base.height`). Normals are derived
+once from the combined height, so set `strength` on `pbr`, not on `surface`.
+
+### Height effects and presets
+
+<img src="docs/foundry.png" alt="Foundry contact sheet: edge-polished plates with scratched steel and rust" width="636">
+
+```text
+seed = 23
+bare = preset("steel")
+oxide = preset("rust")
+wear = scratches(9, 0.045, -25)
+mask = smoothstep(0.42, 0.56, fbm(5, 5)) * (1 - wear)
+panel = layer(bare, oxide, mask)
+pbr(panel, strength=0.015, ao=occlusion(panel.height, 0.035, 0.02))
+```
+
+Presets `"steel"`, `"rust"` and `"concrete"` return regular surfaces. Use them
+directly, layer them, or read their channels to build a new surface. All random
+variation uses the program seed. `directional_noise`, `scratches` and the wrapped
+filters (`erode`, `slope_blur`, `curvature`, `occlusion`) are ordinary functions.
+
+Set `ao=...` on the final `pbr` (not `surface`) to export an AO map and modulate
+ambient lighting in the preview. The albedo stays unshaded. Without `ao`, the output
+is the original five maps.
+
+### One mask, four channels
+
+```text
+seed = 91
+fine = fbm(40, 3)
+rust = smoothstep(0.46, 0.54, fbm(5, 5) + (fine - 0.5) * 0.28)
+oxide = mix("#582410", "#cf742e", fine)
+base = mix("#616d79", "#a1abb0", fine)
+pbr(albedo=mix(base, oxide, rust), height=0.4 + rust * fine * 0.35,
+    roughness=0.27 + rust * 0.60, metallic=1 - rust, strength=0.009)
+```
+
+**Reference:** the [function gallery](docs/functions.md) shows every generator and
+filter as a picture. The [language reference](docs/language.md) lists every
+expression, channel default, operator rule and script limit. The MCP `inspect` tool
+returns the same reference together with the active source.
 
 ## Godot, ORM and Sculta
 
@@ -126,28 +249,27 @@ All targets retain the source, preview, individual maps and optional AO.
 | `--slot name` | Only replace primitives using this exact **material name**, not the mesh or node name. Requires `--mesh`. |
 
 For Godot, copy `material.tres`, `albedo.png`, `normal.png` and `orm.png` together
-anywhere inside the project, then assign the resource to a mesh. Alternatively,
-drop **only** `textured.glb` into the project. Height stays separate: neither
-output enables parallax or displacement. The preview shows the material, not
-the supplied geometry.
+anywhere inside the project, then assign the resource to a mesh. Alternatively, drop
+**only** `textured.glb` into the project. Height stays separate: neither output
+enables parallax or displacement. The preview shows the material, not the supplied
+geometry.
 
 ### Sculta handoff
 
 1. Finalize geometry in Sculta and use `| unwrap() | mat("panel")` as in
    [panel.sculta](examples/panel.sculta). Export as a binary glTF 2.0 file.
-2. Run Textura last. Sculta's re-export can discard PBR maps. Textura doesn't
-   invoke Sculta or modify the input. It replaces the **whole** material on
-   all selected primitives with one opaque PBR material; omit `--slot` to
-   select everything. Unselected materials and the original UVs are retained.
+2. Run Textura last, because Sculta's re-export can discard PBR maps. Textura doesn't
+   invoke Sculta or modify the input. It replaces the **whole** material on all
+   selected primitives with one opaque PBR material; omit `--slot` to select
+   everything. Unselected materials and the original UVs are retained.
 3. Use a self-contained GLB with one embedded BIN buffer (≤256 MiB) and
-   `TEXCOORD_0` on selected primitives. External images, missing UVs and
-   unmatched slots are rejected before creating the destination.
+   `TEXCOORD_0` on selected primitives. External images, missing UVs and unmatched
+   slots are rejected before creating the destination.
    [The test fixture](tests/fixtures/panel.glb) was exported by Sculta 0.4.8-dev.
 
 MCP `eval` and `export` take the same optional `target`, `mesh` and `slot` fields.
-For MCP, put the input GLB **directly under the configured output root** and
-pass its filename, not a path. Use a new `out` folder for every bake. Example
-`eval` arguments:
+For MCP, put the input GLB **directly under the configured output root** and pass its
+filename, not a path. Use a new `out` folder for every bake.
 
 ```json
 {
@@ -160,8 +282,11 @@ pass its filename, not a path. Use a new `out` folder for every bake. Example
 }
 ```
 
-To repeat the engine check, use a fresh directory, e.g. `target/godot-test`.
-Copy [the smoke script](tests/godot_smoke.gd) there as `check.gd` and create
+<details>
+<summary><b>Repeat the Godot engine check</b></summary>
+
+Use a fresh directory, e.g. `target/godot-test`. Copy
+[the smoke script](tests/godot_smoke.gd) there as `check.gd` and create
 `project.godot` containing `config_version=5`. From the repository root:
 
 ```sh
@@ -170,62 +295,7 @@ godot --headless --path target/godot-test --import
 godot --headless --path target/godot-test --script res://check.gd
 ```
 
-## Material layers
-
-![Slate over sand, using a warped Voronoi mask](docs/slate.png)
-
-```text
-seed = 12
-h = fbm(6, 5)
-base = surface(albedo="#b8bac0", roughness=0.25, metallic=1)
-coat = surface(albedo="#995228", height=h, roughness=0.85)
-pbr(layer(base, coat, smoothstep(0.45, 0.52, h)), strength=0.01)
-```
-
-`surface` bundles albedo, height, roughness and metallic. `layer(base, coat, mask)`
-blends all four using one clamped mask: 0 selects base and 1 selects coat. Nest
-layers or read a named surface's fields (e.g. `base.height`). Normals are derived
-once from the combined height; set `strength` on `pbr`, not `surface`.
-
-## Height effects and presets
-
-![Foundry: edge-polished plates with scratched steel and rust](docs/foundry.png)
-
-```text
-seed = 23
-bare = preset("steel")
-oxide = preset("rust")
-wear = scratches(9, 0.045, -25)
-mask = smoothstep(0.42, 0.56, fbm(5, 5)) * (1 - wear)
-panel = layer(bare, oxide, mask)
-pbr(panel, strength=0.015, ao=occlusion(panel.height, 0.035, 0.02))
-```
-
-Presets `"steel"`, `"rust"` and `"concrete"` return regular surfaces. Use them
-directly, layer them, or read their channels to build a new surface. All random
-variation uses the program seed. `directional_noise`, `scratches` and the wrapped
-filters (`erode`, `slope_blur`, `curvature`, `occlusion`) are ordinary functions:
-see the [language reference](docs/language.md) for signatures, ranges and limits.
-
-Set `ao=...` on the final `pbr` (not `surface`) to export an AO map and modulate
-ambient lighting in the preview. The albedo remains unshaded. Without `ao` the
-original five-map output is unchanged.
-
-## Worked example
-
-```text
-seed = 91
-fine = fbm(40, 3)
-rust = smoothstep(0.46, 0.54, fbm(5, 5) + (fine - 0.5) * 0.28)
-oxide = mix("#582410", "#cf742e", fine)
-base = mix("#616d79", "#a1abb0", fine)
-pbr(albedo=mix(base, oxide, rust), height=0.4 + rust * fine * 0.35,
-    roughness=0.27 + rust * 0.60, metallic=1 - rust, strength=0.009)
-```
-
-The [language reference](docs/language.md) lists every expression, channel
-default, operator rule and script limit. The MCP `inspect` tool returns the same
-reference together with the active source.
+</details>
 
 ## Output
 
@@ -236,13 +306,11 @@ reference together with the active source.
 | height.png | Grayscale 16-bit, white is high |
 | ao.png | Optional grayscale 8-bit ambient visibility |
 | roughness.png, metallic.png | Grayscale 8-bit, white is rough / metallic |
-| preview.png | Six-panel contact sheet |
+| preview.png | Captioned contact sheet |
 | material.tex | Input source for further edits |
 
-Treat all maps except albedo as non-color data. Recipes: [brick](examples/brick.tex),
-[marble](examples/marble.tex), [rusted steel](examples/rust.tex), [slate paving](examples/slate.tex),
-[worn enamel](examples/paint.tex), [foundry steel](examples/foundry.tex)
-and [eroded paving](examples/pavers.tex). Textura does not import graphs from other texture editors.
+Treat all maps except albedo as non-color data. Textura does not import graphs from
+other texture editors.
 
 ## License
 
