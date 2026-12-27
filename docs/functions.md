@@ -35,6 +35,16 @@ All fields tile seamlessly. Signatures, ranges and limits are in the
   </tr>
 </table>
 
+## Moving fields
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="functions/warp.png" width="192" alt="bricks bent by noise"><br><code>warp(bricks(8, 4, 0.065, 0.085), (noise(9) - 0.5) * 0.03, (noise(8) - 0.5) * 0.03)</code><br><code>warp(field, dx, dy)</code>: samples any field at an offset in tile widths.</td>
+    <td width="33%" valign="top"><img src="functions/brick_offset.png" width="192" alt="separate noise on every brick"><br><code>warp(fbm(12, 5), bricks(8, 4, 0.065, 0.085).id * 9, 0)</code><br>An <code>.id</code> as offset gives every brick or cell its own grain.</td>
+    <td width="33%" valign="top"><img src="functions/rotate.png" width="192" alt="bricks turned by 45 degrees"><br><code>rotate(bricks(4, 2, 0.065, 0.085), 1, 1)</code><br><code>rotate(field, x, y)</code>: points the horizontal axis along whole-number (x, y), so it still tiles.</td>
+  </tr>
+</table>
+
 ## Filters
 
 <table>
@@ -48,12 +58,13 @@ All fields tile seamlessly. Signatures, ranges and limits are in the
   </tr>
 </table>
 
-## Masks
+## Ramps and masks
 
 <table>
   <tr>
     <td width="33%" valign="top"><img src="functions/smoothstep.png" width="192" alt="smoothstep(0.45, 0.55, fbm(6, 5))"><br><code>smoothstep(0.45, 0.55, fbm(6, 5))</code><br>Soft 0→1 ramp between <code>low</code> and <code>high</code>.</td>
     <td width="33%" valign="top"><img src="functions/threshold.png" width="192" alt="threshold(0.5, fbm(6, 5))"><br><code>threshold(0.5, fbm(6, 5))</code><br>Hard cut: 1 where <code>x &gt;= cut</code>.</td>
+    <td width="33%" valign="top"><img src="functions/ramp.png" width="192" alt="fbm colored by a three-stop ramp"><br><code>ramp(fbm(6, 5), 0.3, "#402a28", 0.5, "#9c4a33", 0.7, "#c98d62")</code><br><code>ramp(x, pos, value, ...)</code>: color palette, or levels with scalar values.</td>
   </tr>
 </table>
 

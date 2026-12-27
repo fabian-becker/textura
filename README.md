@@ -39,7 +39,8 @@ pbr(albedo=mix(stone, face, mask), height=relief,
 ## Gallery
 
 Every sphere below is Textura's own preview of a recipe in [`examples/`](examples).
-Click one to open its source.
+Click one to open its source, or see the [function gallery](docs/functions.md) to write
+your own.
 
 <table>
   <tr>
@@ -52,7 +53,7 @@ Click one to open its source.
     <td align="center"><a href="examples/marble.tex"><img src="docs/gallery/marble.png" width="170" alt="Veined limestone" title="Veined limestone"></a><br><b>marble</b></td>
     <td align="center"><a href="examples/paint.tex"><img src="docs/gallery/paint.png" width="170" alt="Worn enamel over brushed metal" title="Worn enamel over brushed metal"></a><br><b>paint</b></td>
     <td align="center"><a href="examples/pavers.tex"><img src="docs/gallery/pavers.png" width="170" alt="Eroded aggregate pavers" title="Eroded aggregate pavers"></a><br><b>pavers</b></td>
-    <td align="center" width="170"><a href="docs/functions.md"><b>Write your own →</b></a><br><br><sub>function gallery</sub></td>
+    <td align="center"><a href="examples/old_brick.tex"><img src="docs/gallery/old_brick.png" width="170" alt="Old hand-made brick" title="Old hand-made brick"></a><br><b>old_brick</b></td>
   </tr>
 </table>
 
@@ -75,7 +76,8 @@ textura eval examples/brick.tex --size 256 --out brick-v1
 Open `brick-v1/preview.png`. Its top row is a lit sphere and a lit 2×2 repeat for
 spotting seams. Below them is a captioned strip of every exported channel. A constant
 channel shows its value, e.g. `METALLIC 0.00`, and a normal map without relief reads
-`FLAT`. The lighting is an approximation.
+`FLAT`. The lighting is an approximation: roughness sets the size and brightness of the
+highlight, and AO darkens the soft light but not the direct key light.
 
 An agent can render without writing an input file:
 
@@ -188,6 +190,31 @@ pbr(layer(base, coat, smoothstep(0.45, 0.52, h)), strength=0.01)
 blends all four using one clamped mask: 0 selects base and 1 selects coat. Nest
 layers or read a named surface's fields (e.g. `base.height`). Normals are derived
 once from the combined height, so set `strength` on `pbr`, not on `surface`.
+
+### Rich color and uneven edges
+
+<img src="docs/old_brick.png" alt="Old brick contact sheet: uneven, individually colored bricks with worn edges, soot and lime" width="636">
+
+[`examples/old_brick.tex`](examples/old_brick.tex) builds on three general functions:
+
+```text
+b = warp(bricks(12, 4, 0.09, 0.09), dx, dy)
+face = warp(fbm(12, 6), b.id * 9, b.id * 5)
+clay = ramp(b.id, 0, "#402a28", 0.12, "#74382b", 0.45, "#9c4a33", 0.8, "#b8623f", 1, "#c98d62")
+```
+
+- `warp(field, dx, dy)` moves any expression by an offset: a constant shifts it, noise
+  bends it, and an `.id` gives every brick or cell its own grain.
+- `rotate(field, x, y)` turns a pattern along a whole-number direction, so it still tiles.
+- `ramp(x, position, value, ...)` maps a field to a palette. With scalar values it works
+  as levels.
+
+If your engine multiplies the texture by a material color, add
+`preview_tint="#b34f3d"` to `pbr`. The sphere and the 2×2 tile then show the tinted
+result. The exported maps and `material.tres` stay untinted.
+
+The [language reference](docs/language.md) starts with a recipe for materials that do
+not look like plastic.
 
 ### Height effects and presets
 

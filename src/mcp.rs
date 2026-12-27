@@ -209,7 +209,7 @@ fn render(
 #[tool_router]
 impl Textura {
     #[tool(
-        description = "Render a complete tileable PBR material and return an inline contact sheet. Optional out writes five PNG maps, optional AO, source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax."
+        description = "Render a complete tileable PBR material and return an inline contact sheet. Optional out writes five PNG maps, optional AO, source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax and a recipe for convincing materials."
     )]
     async fn eval(&self, Parameters(req): Parameters<Eval>) -> CallToolResult {
         self.run(move |session, root| {
@@ -283,7 +283,7 @@ impl ServerHandler for Textura {
                     .with_title("Textura")
                     .with_icons(server_icons()),
             )
-            .with_instructions("Send a complete Textura script to eval. Omit out for an in-memory preview. Inspect returns the syntax and current source. Submit one request at a time.")
+            .with_instructions("Send a complete Textura script to eval. Omit out for an in-memory preview. Inspect returns the syntax, a recipe for convincing materials and the current source. Submit one request at a time.")
     }
 }
 
