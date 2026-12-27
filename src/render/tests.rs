@@ -206,3 +206,120 @@ fn arithmetic_and_types() {
         assert!(compile(bad).is_err(), "{bad}")
     }
 }
+
+/// Evaluate `field` as height at any UV, without baking.
+fn at(field: &str, uv: (f32, f32)) -> f32 {
+    let p = compile(&format!("seed=3 pbr(albedo=0, height={field})")).unwrap();
+    let fields: Vec<_> = p.nodes.iter().map(|_| None).collect();
+    let steps = p.plan(&[p.height], &fields);
+    let mut values = vec![[0.0; 3]; p.nodes.len()];
+    p.sample(uv, 0, &steps, &fields, &mut values).unwrap();
+    values[p.height][0]
+}
+const GENERATORS: [&str; 9] = [
+    "noise(5)",
+    "fbm(4,3)",
+    "directional_noise(3,9)",
+    "scratches(5,0.15,32)",
+    "bricks(6,3,0.05,0.1)",
+    "voronoi(5)",
+    "voronoi(5,0.01,0.02).distance",
+    "dots(4,3,0.4,0.2)",
+    "wave(2,3,noise(2))",
+];
+#[test]
+fn moved_fields_stay_seamless() {
+    for f in GENERATORS {
+        for moved in [
+            format!("warp({f}, noise(3)*0.1, 0.3-fbm(2,2)*0.2)"),
+            format!("rotate({f}, 2, -1)"),
+            format!("rotate(warp({f}, noise(3)*0.1, 0), 1, 1)"),
+        ] {
+            for i in 0..32 {
+                let t = (i as f32 + 0.5) / 32.0;
+                for (a, b) in [((0.0, t), (0.999999, t)), ((t, 0.0), (t, 0.999999))] {
+                    let gap = (at(&moved, a) - at(&moved, b)).abs();
+                    assert!(gap < 0.002, "{moved} at {a:?}: {gap}");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn warp_and_rotate_move_whole_subgraphs() {
+    let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.0001, "{what}: {a} {b}");
+    for f in GENERATORS {
+        // Everything under the call moves, including the phase and offset inputs.
+        near(
+            at(&format!("warp(1-{f}*0.5,0.25,0.125)"), (0.3, 0.6)),
+            at(&format!("1-{f}*0.5"), (0.55, 0.725)),
+            f,
+        );
+        // (0, 1) turns the pattern's x axis to point down the image.
+        near(
+            at(&format!("rotate({f},0,1)"), (0.3, 0.6)),
+            at(f, (0.6, 0.7)),
+            f,
+        );
+        // The outer move applies first, then the inner one.
+        near(
+            at(&format!("rotate(warp({f},0.1,0),0,1)"), (0.3, 0.6)),
+            at(f, (0.7, 0.7)),
+            f,
+        );
+    }
+    // Fields of a moved pattern move with it.
+    for f in ["bricks(6,3,0.05,0.1)", "voronoi(5)"] {
+        assert_eq!(
+            at(&format!("warp({f},0.25,0.125).id"), (0.3, 0.6)),
+            at(&format!("{f}.id"), (0.55, 0.725))
+        );
+    }
+    // A per-brick offset is constant within a brick and differs between bricks.
+    let grain = "b=bricks(2,2,0,0.1) pbr(albedo=0,height=warp(noise(8),b.id,b.id*3))";
+    let maps = bake(&compile(grain).unwrap(), 32).unwrap();
+    let row = |x: usize| {
+        (0..16)
+            .map(|i| maps.pixels[x + i].height)
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(row(0), row(16));
+}
+#[test]
+fn ramps_interpolate_between_stops() {
+    let ramp = |x: &str| at(&format!("ramp({x}, -0.5, 0.2, 0.5, 0.6, 1, 0)"), (0.0, 0.0));
+    for (x, y) in [
+        ("-2", 0.2),
+        ("0", 0.4),
+        ("0.5", 0.6),
+        ("0.75", 0.3),
+        ("9", 0.0),
+    ] {
+        assert!((ramp(x) - y).abs() < 0.00001, "{x}");
+    }
+    let p = compile("pbr(albedo=ramp(0.5, 0, \"#000000\", 1, \"#ff8000\"))").unwrap();
+    assert_eq!(bake(&p, 16).unwrap().pixels[0].albedo, [128, 64, 0]);
+}
+#[test]
+fn move_and_ramp_errors() {
+    for (field, message) in [
+        ("warp(noise(4), \"#ffffff\", 0)", "scalar"),
+        ("warp(curvature(noise(4), 0.1), 0.1, 0)", "their input"),
+        ("rotate(noise(4), 0, 0)", "direction"),
+        ("rotate(noise(4), 0.5, 1)", "integer"),
+        ("ramp(0.5, 0, 1)", "argument count"),
+        ("ramp(0.5, 0, 1, 1)", "argument count"),
+        ("ramp(0.5, 0, 1, 0, 2)", "increase"),
+        ("ramp(\"#ffffff\", 0, 1, 1, 2)", "scalar"),
+        ("1, height=ramp(0.5, 0, \"#808080\", 1, 1)", "scalar"),
+    ] {
+        let error = compile(&format!("pbr(albedo={field})")).err().unwrap();
+        assert!(error.contains(message), "{field}: {error}");
+    }
+    // Each level samples the previous one twice; the node limit stops the doubling.
+    let nested = (0..20).fold("a0=noise(4)".to_string(), |s, i| {
+        format!("{s} a{}=warp(a{i},a{i},0)", i + 1)
+    });
+    let error = compile(&format!("{nested} pbr(albedo=a20)")).err().unwrap();
+    assert!(error.contains("512"), "{error}");
+}

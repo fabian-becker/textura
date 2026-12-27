@@ -14,47 +14,19 @@ impl Program {
         for &root in roots {
             needed[root] = true
         }
-        for (i, &node) in self.nodes.iter().enumerate().rev() {
+        for (i, mut node) in self.nodes.iter().copied().enumerate().rev() {
             if !needed[i] || fields[i].is_some() {
                 continue;
             }
-            match node {
-                Op::Binary(_, a, b)
-                | Op::Min(a, b)
-                | Op::Max(a, b)
-                | Op::Threshold(a, b)
-                | Op::Cells(_, Some((a, b)), _) => {
-                    needed[a] = true;
-                    needed[b] = true;
-                }
-                Op::Mix(a, b, t) => {
-                    needed[a] = true;
-                    needed[b] = true;
-                    needed[t] = true;
-                }
-                Op::Wave(_, _, a) | Op::Smooth(_, _, a) | Op::Clamp(a) | Op::Abs(a) => {
+            let is_filter = matches!(node, Op::Filter(..));
+            node.each_input(|&mut a| {
+                // Filters read a rasterized input from its field, not from this pixel.
+                if !is_filter || fields[a].is_none() {
                     needed[a] = true
                 }
-                Op::Number(_)
-                | Op::Color(_)
-                | Op::Fbm(..)
-                | Op::Directional(..)
-                | Op::Scratches(..)
-                | Op::Checker(..)
-                | Op::Cells(_, None, _)
-                | Op::Dots(..)
-                | Op::Bricks(..)
-                | Op::BrickId(..) => {}
-                Op::Filter(input, filter) => {
-                    if fields[input].is_none() {
-                        needed[input] = true
-                    }
-                    if let Filter::SlopeBlur(guide, _) = filter
-                        && fields[guide].is_none()
-                    {
-                        needed[guide] = true
-                    }
-                }
+            });
+            if let Some(uv) = self.uvs[i] {
+                needed[uv] = true
             }
         }
         (0..needed.len()).filter(|&i| needed[i]).collect()
@@ -67,13 +39,15 @@ impl Program {
         fields: &[Option<Field>],
         values: &mut [Rgb],
     ) -> Result<(), String> {
-        let (u, v) = (u.rem_euclid(1.0), v.rem_euclid(1.0));
+        let wrap = |x: f32| x.rem_euclid(1.0);
+        let (u, v) = (wrap(u), wrap(v));
         for &i in steps {
             if let Some(field) = &fields[i] {
                 values[i] = [field.data[index]; 3];
                 continue;
             }
             let node = self.nodes[i];
+            let (u, v) = self.uvs[i].map_or((u, v), |uv| (values[uv][0], values[uv][1]));
             let val = match node {
                 Op::Number(n) => [n; 3],
                 Op::Color(c) => c,
@@ -144,6 +118,15 @@ impl Program {
                         .map(|(a, b)| (values[a][0], values[b][0]))
                         .unwrap_or_default();
                     [cells(u + dx, v + dy, n, self.seed, field); 3]
+                }
+                Op::Ramp(a, b, x, lo, hi) => {
+                    let t = ((values[x][0] - lo) / (hi - lo)).clamp(0.0, 1.0);
+                    std::array::from_fn(|k| mix(values[a][k], values[b][k], t))
+                }
+                Op::Warp(dx, dy) => [u + values[dx][0], v + values[dy][0], 0.0].map(wrap),
+                Op::Rotate(x, y) => {
+                    let (x, y) = (x as f32, y as f32);
+                    [x * u + y * v, x * v - y * u, 0.0].map(wrap)
                 }
             };
             if !val.iter().all(|n| n.is_finite()) {

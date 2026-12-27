@@ -28,6 +28,67 @@ pub enum Op {
     Checker(i32, i32),
     Dots(i32, i32, f32, f32),
     Cells(i32, Option<(Id, Id)>, CellField),
+    /// One ramp segment: the segments before it, the next stop, x and both positions.
+    Ramp(Id, Id, Id, f32, f32),
+    // Coordinate nodes hold a wrapped (u, v) for the generators that name them in `uvs`.
+    Warp(Id, Id),
+    Rotate(i32, i32),
+}
+
+impl Op {
+    pub fn each_input(&mut self, mut f: impl FnMut(&mut Id)) {
+        match self {
+            Op::Number(_)
+            | Op::Color(_)
+            | Op::Fbm(..)
+            | Op::Directional(..)
+            | Op::Scratches(..)
+            | Op::Bricks(..)
+            | Op::BrickId(..)
+            | Op::Checker(..)
+            | Op::Dots(..)
+            | Op::Cells(_, None, _)
+            | Op::Rotate(..) => {}
+            Op::Wave(_, _, a) | Op::Smooth(_, _, a) | Op::Clamp(a) | Op::Abs(a) => f(a),
+            Op::Filter(a, filter) => {
+                f(a);
+                if let Filter::SlopeBlur(guide, _) = filter {
+                    f(guide)
+                }
+            }
+            Op::Binary(_, a, b)
+            | Op::Min(a, b)
+            | Op::Max(a, b)
+            | Op::Threshold(a, b)
+            | Op::Cells(_, Some((a, b)), _)
+            | Op::Warp(a, b) => {
+                f(a);
+                f(b)
+            }
+            Op::Mix(a, b, t) | Op::Ramp(a, b, t, _, _) => {
+                f(a);
+                f(b);
+                f(t)
+            }
+        }
+    }
+    /// True for nodes that read the UV position themselves, not just through inputs.
+    fn reads_uv(&self) -> bool {
+        matches!(
+            self,
+            Op::Fbm(..)
+                | Op::Directional(..)
+                | Op::Scratches(..)
+                | Op::Bricks(..)
+                | Op::BrickId(..)
+                | Op::Wave(..)
+                | Op::Checker(..)
+                | Op::Dots(..)
+                | Op::Cells(..)
+                | Op::Warp(..)
+                | Op::Rotate(..)
+        )
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +117,8 @@ struct Surface {
 
 pub struct Program {
     pub nodes: Vec<Op>,
+    /// Coordinate node each node samples at. None is the pixel's own UV.
+    pub uvs: Vec<Option<Id>>,
     pub seed: u32,
     pub albedo: Id,
     pub height: Id,
@@ -71,6 +134,7 @@ struct Parser<'a> {
     vars: HashMap<&'a str, Id>,
     surfaces: HashMap<&'a str, Surface>,
     nodes: Vec<Op>,
+    uvs: Vec<Option<Id>>,
     colors: Vec<bool>,
 }
 
@@ -110,6 +174,7 @@ pub fn compile(src: &str) -> Result<Program> {
         vars: HashMap::new(),
         surfaces: HashMap::new(),
         nodes: vec![],
+        uvs: vec![],
         colors: vec![],
     };
     p.program()
@@ -144,20 +209,57 @@ impl<'a> Parser<'a> {
         }
     }
     fn push(&mut self, op: Op) -> Result<Id> {
+        self.push_at(op, None)
+    }
+    fn push_at(&mut self, op: Op, uv: Option<Id>) -> Result<Id> {
         if self.nodes.len() >= MAX_OPS {
             return Err(format!("limit of {MAX_OPS} operations exceeded"));
         }
         let color = match op {
             Op::Color(_) => true,
-            Op::Binary(_, a, b) | Op::Mix(a, b, _) | Op::Min(a, b) | Op::Max(a, b) => {
-                self.colors[a] || self.colors[b]
-            }
+            Op::Binary(_, a, b)
+            | Op::Mix(a, b, _)
+            | Op::Ramp(a, b, ..)
+            | Op::Min(a, b)
+            | Op::Max(a, b) => self.colors[a] || self.colors[b],
             Op::Clamp(a) | Op::Abs(a) => self.colors[a],
             _ => false,
         };
         self.nodes.push(op);
+        self.uvs.push(uv);
         self.colors.push(color);
         Ok(self.nodes.len() - 1)
+    }
+    /// `src` evaluated at the coordinates of node `uv`. Copies the nodes that depend on
+    /// position and shares the rest, so MAX_OPS also bounds nested warps.
+    fn resample(&mut self, src: Id, uv: Id) -> Result<Id> {
+        let mut used = vec![false; src + 1];
+        used[src] = true;
+        for i in (0..=src).rev() {
+            if used[i] {
+                self.nodes[i].each_input(|a| used[*a] = true);
+                if let Some(at) = self.uvs[i] {
+                    used[at] = true
+                }
+            }
+        }
+        let mut moved: Vec<Id> = (0..=src).collect();
+        for i in (0..=src).filter(|&i| used[i]) {
+            let mut op = self.nodes[i];
+            if let Op::Filter(..) = op {
+                return Err("filter results cannot be moved; warp or rotate their input".into());
+            }
+            let mut changed = op.reads_uv();
+            let at = changed.then(|| self.uvs[i].map_or(uv, |at| moved[at]));
+            op.each_input(|a| {
+                changed |= moved[*a] != *a;
+                *a = moved[*a]
+            });
+            if changed {
+                moved[i] = self.push_at(op, at)?;
+            }
+        }
+        Ok(moved[src])
     }
     fn scalar(&self, i: Id) -> Result<Id> {
         if self.colors[i] {
@@ -253,6 +355,7 @@ impl<'a> Parser<'a> {
         } = surface;
         Ok(Program {
             nodes: std::mem::take(&mut self.nodes),
+            uvs: std::mem::take(&mut self.uvs),
             seed,
             albedo,
             height,
@@ -477,14 +580,13 @@ impl<'a> Parser<'a> {
         };
         if self.eat(".") {
             let field = self.take()?;
-            left = match (self.nodes[left], field) {
-                (Op::Bricks(r, c, _, _), "id") => self.push(Op::BrickId(r, c))?,
-                (Op::Cells(n, warp, _), "id") => self.push(Op::Cells(n, warp, CellField::Id))?,
-                (Op::Cells(n, warp, _), "distance") => {
-                    self.push(Op::Cells(n, warp, CellField::Distance))?
-                }
+            let op = match (self.nodes[left], field) {
+                (Op::Bricks(r, c, _, _), "id") => Op::BrickId(r, c),
+                (Op::Cells(n, warp, _), "id") => Op::Cells(n, warp, CellField::Id),
+                (Op::Cells(n, warp, _), "distance") => Op::Cells(n, warp, CellField::Distance),
                 _ => return Err(format!("unsupported field '.{field}'")),
             };
+            left = self.push_at(op, self.uvs[left])?;
         }
         loop {
             let prec = match self.peek() {
@@ -504,8 +606,38 @@ impl<'a> Parser<'a> {
         }
         Ok(left)
     }
+    // Piecewise linear through (position, value) stops, flat outside them.
+    fn ramp(&mut self, x: Id, stops: &[Id]) -> Result<Id> {
+        self.scalar(x)?;
+        let (mut low, mut value) = (self.constant(stops[0])?, stops[1]);
+        for &[position, stop] in stops[2..].as_chunks::<2>().0 {
+            let high = self.constant(position)?;
+            if low >= high {
+                return Err("ramp positions must increase".into());
+            }
+            value = self.push(Op::Ramp(value, stop, x, low, high))?;
+            low = high;
+        }
+        Ok(value)
+    }
     fn call(&mut self, name: &str, args: &[Id]) -> Result<Id> {
         let op = match (name, args) {
+            ("warp", &[src, dx, dy]) => {
+                let uv = self.push(Op::Warp(self.scalar(dx)?, self.scalar(dy)?))?;
+                return self.resample(src, uv);
+            }
+            // Whole-number vectors only: other angles do not line up at the tile edges.
+            ("rotate", &[src, x, y]) => {
+                let (x, y) = (self.integer(x, -16, 16)?, self.integer(y, -16, 16)?);
+                if (x, y) == (0, 0) {
+                    return Err("rotate needs a direction other than 0, 0".into());
+                }
+                let uv = self.push(Op::Rotate(x, y))?;
+                return self.resample(src, uv);
+            }
+            ("ramp", &[x, ref stops @ ..]) if stops.len() >= 4 && stops.len() % 2 == 0 => {
+                return self.ramp(x, stops);
+            }
             ("directional_noise", &[x, y]) => {
                 Op::Directional(self.integer(x, 1, 4096)?, self.integer(y, 1, 4096)?)
             }
