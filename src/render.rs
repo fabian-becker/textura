@@ -49,10 +49,10 @@ impl Program {
                     if fields[input].is_none() {
                         needed[input] = true
                     }
-                    if let Filter::SlopeBlur(guide, _) = filter {
-                        if fields[guide].is_none() {
-                            needed[guide] = true
-                        }
+                    if let Filter::SlopeBlur(guide, _) = filter
+                        && fields[guide].is_none()
+                    {
+                        needed[guide] = true
                     }
                 }
             }

@@ -166,8 +166,7 @@ fn cells_are_continuous_across_both_seams() {
 
 #[test]
 fn masks_and_component_math() {
-    let src =
-        "g = checker(2, 2) pbr(albedo=max(abs(-0.2),min(g,0.75)), height=threshold(0.5,g))";
+    let src = "g = checker(2, 2) pbr(albedo=max(abs(-0.2),min(g,0.75)), height=threshold(0.5,g))";
     let m = bake(&compile(src).unwrap(), 16).unwrap();
     assert_eq!((m.pixels[0].albedo, m.pixels[0].height), ([51; 3], 0));
     assert_eq!((m.pixels[8].albedo, m.pixels[8].height), ([191; 3], 65535));

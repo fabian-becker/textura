@@ -45,10 +45,10 @@ fn evaluate(
             export::MAX_SIZE
         ));
     }
-    if let Some(dir) = out {
-        if dir.try_exists().map_err(|e| e.to_string())? {
-            return Err(format!("{} already exists", dir.display()));
-        }
+    if let Some(dir) = out
+        && dir.try_exists().map_err(|e| e.to_string())?
+    {
+        return Err(format!("{} already exists", dir.display()));
     }
     let bundle = options.prepare(out.is_some())?;
     let maps = render::bake(program, size)?;

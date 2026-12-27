@@ -24,7 +24,7 @@ fn chunk<'a>(input: &mut &'a [u8], kind: &[u8; 4]) -> Result<&'a [u8]> {
         return Err("expected GLB JSON and BIN chunks".into());
     }
     let n = u32le(input);
-    if n % 4 != 0 || n > input.len() - 8 {
+    if !n.is_multiple_of(4) || n > input.len() - 8 {
         return Err("invalid GLB chunk length".into());
     }
     let (body, next) = input[8..].split_at(n);

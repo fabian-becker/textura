@@ -44,7 +44,8 @@ fn targets_and_channel_order() {
         png(&tmp.path().join("packed"), "orm.png"),
         [255, 64, 204].repeat(32 * 32)
     );
-    let run = eval(tmp.path(), 
+    let run = eval(
+        tmp.path(),
         include_str!("../examples/foundry.tex"),
         "engine",
         &["--target", "godot"],
@@ -101,7 +102,8 @@ fn texture_sculta_and_preserve_unselected_geometry() {
     ]
     .concat();
     fs::write(tmp.path().join("panel.glb"), &input).unwrap();
-    let run = eval(tmp.path(), 
+    let run = eval(
+        tmp.path(),
         "pbr(albedo=1)",
         "result",
         &["--mesh", "panel.glb", "--slot", "panel"],
