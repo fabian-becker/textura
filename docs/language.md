@@ -16,6 +16,39 @@ Scalar fields broadcast to RGB; operators are component-wise and RGB math uses t
 encoded color numbers. Generator counts and settings are literal constants or
 variables bound to literals. Noise and pattern fields repeat across the UV tile.
 
+## Recipe: avoid flat, plastic results
+
+One color, one noise and constant roughness look like plastic. Build up in this order:
+
+```text
+seed = 4
+wobble = (fbm(30, 3) - 0.5) * 0.012
+b = warp(bricks(12, 4, 0.09, 0.09), wobble, wobble)   // 1. uneven outlines
+grain = warp(fbm(12, 6), b.id * 9, b.id * 5)          // 2. different grain per brick
+pick = wave(0, 0, b.id * 97)                          //    second random value per brick
+h = b * (0.5 + pick * 0.15 + grain * 0.3)
+clay = ramp(b.id, 0, "#402a28", 0.15, "#74382b", 0.6, "#a04c34", 1, "#c98d62")  // 3.
+face = mix("#9a8f7e", clay * ramp(grain, 0.25, 0.65, 0.75, 1.25), b)
+wear = smoothstep(0.54, 0.66, curvature(h, 0.006))    // 4. edges chip and lighten
+open = occlusion(h, 0.02, 0.03)                       // 5. dirt gathers in recesses
+dirt = (1 - open) * 0.6 + smoothstep(0.45, 0.7, fbm(3, 5)) * 0.4
+pbr(albedo=mix(mix(face, "#cf9a78", wear * 0.6), "#2b2622", dirt), height=h,
+    roughness=ramp(grain, 0.3, 0.65, 0.7, 0.92) - wear * 0.12,   // 6. never constant
+    ao=open, strength=0.016)
+```
+
+- Vary each unit (brick, plank, tile) in color, height and grain. A few clear outliers
+  read better than an even spread.
+- Work at three scales: stains across the tile, variation per unit, fine grain.
+- Judge contrast at game distance: the small ALBEDO panel must still show units and
+  stains. If it reads as one flat color, widen the ramps; do not add finer noise.
+- If the engine multiplies albedo by a material color, set preview_tint to that color.
+  One tint only darkens and shifts a pale map, so keep strong value contrast in it or
+  bake the full color.
+- Always pass ao and a varying roughness, and connect those maps in the engine.
+
+## Reference
+
 Limits: source up to 64 KiB, 512 graph nodes including constants and defaults.
 Sizes: 16..4096 pixels square (default 256); use a few pixels per smallest feature.
 Noise calls with identical inputs share the same pattern. Values clamp to 0..1
@@ -24,7 +57,9 @@ at export.
 - pbr(albedo=color, height=0, roughness=0.5, metallic=0, strength=0.01).
   Only albedo is required. Strength scales normals, not height, in 0..1.
 - Optional ao=occlusion(h, 0.03, 0.02) on pbr writes ao.png. White is open.
-- surface(...) takes the same named channels except strength and ao. Read s.albedo,
+- Optional preview_tint="#RRGGBB" on pbr multiplies the lit preview panels by an engine
+  material color. The exported maps, the channel panels and material.tres stay untinted.
+- surface(...) takes the same named channels except strength, ao and preview_tint. Read s.albedo,
   s.height, s.roughness, s.metallic. layer(base, coat, mask) mixes all four
   channels (0 base, 1 coat). Nest layers or name them. Finish with pbr(s)
   or pbr(s, strength=0.02). Normals derive from the final height.
@@ -34,6 +69,13 @@ at export.
   for brushed metal.
 - scratches(n,width,degrees): n×n tapered lines. n=1..512, half-width
   0.001..0.25 cell, -360..360 clockwise degrees. Try scratches(9,0.04,30).
+- warp(field, dx, dy): the field sampled at an offset in tile widths. Constants shift it,
+  noise bends it, an id gives every unit its own part. rotate(field, x, y): turns the
+  field's horizontal axis to point along (x right, y down) and shrinks it by
+  sqrt(x*x+y*y); integers -16..16, so (0,1) is 90 degrees and (1,1) 45 degrees. Both take
+  any scalar or color expression, keep it tileable and keep .id and .distance usable.
+  They copy the generators they move (counted as nodes) and reject filter results: move
+  the filter's input instead.
 - Wrapped scalar filters: erode(h,r) shrinks peaks; slope_blur(h,guide,r)
   smears uphill; curvature(h,r) is 0.5 on flats, higher on ridges;
   occlusion(h,r,depth) estimates visibility with depth 0..1. Constant radius
@@ -48,10 +90,14 @@ at export.
 - checker(evenColumns, evenRows), dots(columns, rows, radius, feather):
   counts 1..4096, 0 < feather <= radius <= 0.5 in cell units.
 - wave(x, y, phase): integer frequencies -4096..4096, scalar phase in turns.
+- ramp(x, pos0, value0, pos1, value1, ...): linear between two or more stops, flat
+  outside. Positions are increasing constants; values are colors or scalars. Use it for
+  palettes, and as levels: ramp(x, 0.3, 0, 0.7, 1) stretches contrast.
 - mix(a,b,mask), smoothstep(low,high,x) with low < high, threshold(cut,x)
   (1 if x >= cut), min(a,b), max(a,b), abs(x), clamp(x). Mix clamps its scalar mask.
 - Preview: lit sphere and lit 2x2 repeat, then captioned albedo, normal, height,
-  roughness, metallic and optional AO. Constant channels print their value.
+  roughness, metallic and optional AO. Constant channels print their value. AO darkens
+  only the soft light, as in engines.
 - Maps: albedo.png RGB8 sRGB; normal.png RGB8 tangent-space OpenGL +Y; height.png
 grayscale 16-bit, white high; roughness.png, metallic.png and optional ao.png
 grayscale 8-bit; preview.png; material.tex, the input source. All but albedo are

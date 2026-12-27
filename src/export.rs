@@ -116,11 +116,14 @@ fn studio(r: Rgb, rough: f32) -> Rgb {
     // Rough surfaces see a blurred studio, which tends towards its average.
     lerp(sharp, [0.36, 0.37, 0.39], rough.sqrt())
 }
-fn shade(p: Pixel, n: Rgb) -> [u8; 3] {
+fn shade(m: &Maps, i: usize, n: Rgb) -> [u8; 3] {
     const KEY: Rgb = [1.12, 1.07, 1.00];
     const FILL: Rgb = [0.15, 0.18, 0.23];
     let dot = |[x, y, z]: Rgb| (n[0] * x + n[1] * y + n[2] * z).max(0.0);
     let key = unit([-0.48, 0.64, 0.60]);
+    let p = m.pixels[i];
+    // Engines multiply the material color in linear light; so does this, below.
+    let tint = m.preview_tint.unwrap_or([1.0; 3]);
     let rough = p.roughness as f32 / 255.0;
     let metal = p.metallic as f32 / 255.0;
     let ambient = p.ao as f32 / 255.0;
@@ -134,8 +137,10 @@ fn shade(p: Pixel, n: Rgb) -> [u8; 3] {
         rough,
     );
     let (light, fill) = (dot(key), dot(unit([0.75, -0.05, 0.65])));
-    let gloss = dot(unit([key[0], key[1], key[2] + 1.0])).powf(6.0 + 180.0 * (1.0 - rough).powi(3))
-        * (4.0 - rough * 3.0);
+    // Normalized Blinn-Phong at the usual alpha = roughness², so gloss tightens and
+    // brightens together. The cap stands in for the size of the key light.
+    let power = (2.0 / rough.powi(4) - 2.0).min(500.0);
+    let gloss = light * dot(unit([key[0], key[1], key[2] + 1.0])).powf(power) * (power + 8.0) / 8.0;
     let fresnel = (1.0 - facing).powi(5) * (1.0 - rough).powi(2);
     // Linear below 0.8, then a soft shoulder instead of hard clipping.
     let tone = |x: f32| {
@@ -146,10 +151,12 @@ fn shade(p: Pixel, n: Rgb) -> [u8; 3] {
         }
     };
     [0, 1, 2].map(|c| {
-        let base = (p.albedo[c] as f32 / 255.0).powf(2.2);
+        let base = (p.albedo[c] as f32 / 255.0).powf(2.2) * tint[c].powf(2.2);
         let f0 = 0.04 * (1.0 - metal) + base * metal;
         let reflect = f0 + (1.0 - f0) * fresnel;
-        let diffuse = base * (1.0 - metal) * (light * KEY[c] + fill * FILL[c] + 0.16 * ambient);
+        // Occlusion blocks the large soft sources, not the direct key light.
+        let soft = (fill * FILL[c] + 0.16) * ambient;
+        let diffuse = base * (1.0 - metal) * (light * KEY[c] + soft);
         byte(tone(diffuse + reflect * (gloss * KEY[c] + sky[c] * ambient)).powf(1.0 / 2.2))
     })
 }
@@ -193,7 +200,7 @@ fn sphere(m: &Maps, u: f32, v: f32) -> [u8; 3] {
         (SPHERE_CENTER - v) / SPHERE_RADIUS,
     );
     match sphere_hit(m, x, y) {
-        Some((i, n)) => shade(m.pixels[i], n),
+        Some((i, n)) => shade(m, i, n),
         None => backdrop(u, v),
     }
 }
@@ -391,6 +398,12 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
 
     let top = margin + band;
     canvas.text(margin, text_y(top), "SPHERE", CAPTION);
+    if let Some(tint) = m.preview_tint {
+        let [r, g, b] = tint.map(byte);
+        let note = format!("TINT {r:02X}{g:02X}{b:02X}");
+        let note_x = margin + hero - canvas.text_width(&note);
+        canvas.text(note_x, text_y(top), &note, NOTE);
+    }
     canvas.panel((margin, top, hero, hero), 3, |u, v| sphere(m, u, v));
     let right = margin + hero + gap;
     canvas.text(right, text_y(top), "TILE 2×2", CAPTION);
@@ -399,7 +412,7 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
     canvas.text(size_x, text_y(top), &size, NOTE);
     canvas.panel((right, top, hero, hero), samples(2.0, hero), |u, v| {
         let i = sample(u, v, 2.0);
-        shade(m.pixels[i], m.normal(i))
+        shade(m, i, m.normal(i))
     });
 
     let row = top + hero + gap + band;
@@ -499,6 +512,42 @@ pub fn save(m: &Maps, src: &str, out: &Path, preview: &[u8], bundle: Bundle) -> 
 }
 
 #[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn baked(src: &str) -> Maps {
+        crate::render::bake(&crate::lang::compile(src).unwrap(), 16).unwrap()
+    }
+    fn lit(channels: &str, n: Rgb) -> [u8; 3] {
+        shade(&baked(&format!("pbr(albedo=0.6, {channels})")), 0, unit(n))
+    }
+
+    #[test]
+    fn tint_multiplies_the_preview_but_not_the_maps() {
+        let plain = baked("pbr(albedo=\"#c0c0c0\")");
+        let tinted = baked("pbr(albedo=\"#c0c0c0\", preview_tint=\"#ff8040\")");
+        let product = baked("pbr(albedo=\"#c0c0c0\" * \"#ff8040\")");
+        assert_eq!(plain.pixels, tinted.pixels);
+        let up = [0.0, 0.0, 1.0];
+        let (a, b) = (shade(&tinted, 0, up), shade(&product, 0, up));
+        assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 1), "{a:?} {b:?}");
+        assert_ne!(preview(&plain).unwrap(), preview(&tinted).unwrap());
+    }
+    #[test]
+    fn preview_shows_gloss_and_occlusion() {
+        let half_way = [-0.48, 0.64, 1.60];
+        let away = [0.7, -0.5, 0.5];
+        // A smooth dielectric has a clear highlight, a rough one does not.
+        assert!(lit("roughness=0.15", half_way)[0] > 240);
+        assert!(lit("roughness=0.95", half_way)[0] < 200);
+        // Occlusion removes the soft light, so it is strongest away from the key.
+        let [open, shut] = ["ao=1", "ao=0"].map(|ao| lit(ao, away)[0]);
+        assert!(open > 60 && shut < 5, "{open} {shut}");
+        assert!(lit("ao=0", half_way)[0] > 100);
+    }
+}
+
+#[cfg(test)]
 mod docs {
     use super::*;
 
@@ -546,7 +595,7 @@ mod docs {
                         let form = 0.78 + 0.27 * (-0.48 * sx + 0.64 * sy + 0.60 * z).max(0.0);
                         normal_rgb(m.normal(i)).map(|c| (c as f32 * form) as u8)
                     } else {
-                        shade(m.pixels[i], n)
+                        shade(m, i, n)
                     };
                     (0..3).for_each(|c| sum[c] += rgb[c] as u32);
                     hits += 1;
@@ -596,6 +645,19 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         ("slope_blur", "slope_blur(fbm(6, 5), fbm(3, 2), 0.04)"),
         ("curvature", "curvature(voronoi(6), 0.02)"),
         ("occlusion", "occlusion(voronoi(6), 0.04, 0.6)"),
+        (
+            "warp",
+            "warp(bricks(8, 4, 0.065, 0.085), (noise(9) - 0.5) * 0.03, (noise(8) - 0.5) * 0.03)",
+        ),
+        ("rotate", "rotate(bricks(4, 2, 0.065, 0.085), 1, 1)"),
+        (
+            "brick_offset",
+            "warp(fbm(12, 5), bricks(8, 4, 0.065, 0.085).id * 9, 0)",
+        ),
+        (
+            "ramp",
+            "ramp(fbm(6, 5), 0.3, \"#402a28\", 0.5, \"#9c4a33\", 0.7, \"#c98d62\")",
+        ),
         ("smoothstep", "smoothstep(0.45, 0.55, fbm(6, 5))"),
         ("threshold", "threshold(0.5, fbm(6, 5))"),
     ];
@@ -630,14 +692,21 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
             .unwrap();
         }
         for name in [
-            "brick", "foundry", "marble", "paint", "pavers", "rust", "slate",
+            "brick",
+            "old_brick",
+            "foundry",
+            "marble",
+            "paint",
+            "pavers",
+            "rust",
+            "slate",
         ] {
             let src = std::fs::read_to_string(root.join(format!("examples/{name}.tex"))).unwrap();
             let program = crate::lang::compile(&src).unwrap();
             let maps = crate::render::bake(&program, 1024).unwrap();
             let card = sphere_card(&maps, 400).unwrap();
             std::fs::write(root.join(format!("docs/gallery/{name}.png")), card).unwrap();
-            if ["brick", "foundry", "slate"].contains(&name) {
+            if ["brick", "old_brick", "foundry", "slate"].contains(&name) {
                 let sheet = contact_sheet(&maps, 2).unwrap();
                 std::fs::write(root.join(format!("docs/{name}.png")), sheet).unwrap();
             }

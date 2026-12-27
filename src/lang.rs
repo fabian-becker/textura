@@ -126,6 +126,16 @@ pub struct Program {
     pub metallic: Id,
     pub strength: f32,
     pub ao: Option<Id>,
+    /// Engine material color multiplied into the preview only, never into the maps.
+    pub preview_tint: Option<Rgb>,
+}
+
+/// The `pbr` settings that are not surface channels.
+#[derive(Default)]
+struct Finish {
+    strength: Option<f32>,
+    ao: Option<Id>,
+    preview_tint: Option<Rgb>,
 }
 
 struct Parser<'a> {
@@ -321,29 +331,25 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect("(")?;
-        let (surface, strength, ao) =
+        let (surface, finish) =
             if self.surface_start() && self.tokens.get(self.pos + 1).map(|p| p.0) != Some("=") {
                 let surface = self.surface(0)?;
-                let mut strength = None;
-                let mut ao = None;
+                let mut finish = Finish::default();
                 while self.eat(",") {
                     let name = self.take()?;
                     self.expect("=")?;
                     let i = self.expr(0, 0)?;
-                    match name {
-                        "strength" if strength.is_none() => strength = Some(self.constant(i)?),
-                        "ao" if ao.is_none() => ao = Some(self.scalar(i)?),
-                        _ => return Err(format!("invalid or duplicate pbr option '{name}'")),
-                    }
+                    self.finish(&mut finish, name, i)?;
                 }
                 self.expect(")")?;
-                (surface, strength.unwrap_or(0.01), ao)
+                (surface, finish)
             } else {
                 self.channels(true)?
             };
         if !self.peek().is_empty() {
             return Err("unexpected content after pbr(...)".into());
         }
+        let strength = finish.strength.unwrap_or(0.01);
         if !(0.0..=1.0).contains(&strength) {
             return Err("strength must be 0..1".into());
         }
@@ -362,8 +368,23 @@ impl<'a> Parser<'a> {
             roughness,
             metallic,
             strength,
-            ao,
+            ao: finish.ao,
+            preview_tint: finish.preview_tint,
         })
+    }
+    fn finish(&self, finish: &mut Finish, name: &str, i: Id) -> Result<()> {
+        match name {
+            "strength" if finish.strength.is_none() => finish.strength = Some(self.constant(i)?),
+            "ao" if finish.ao.is_none() => finish.ao = Some(self.scalar(i)?),
+            "preview_tint" if finish.preview_tint.is_none() => {
+                let Op::Color(tint) = self.nodes[i] else {
+                    return Err("preview_tint must be a \"#RRGGBB\" color".into());
+                };
+                finish.preview_tint = Some(tint)
+            }
+            _ => return Err(format!("invalid or duplicate pbr option '{name}'")),
+        }
+        Ok(())
     }
     fn surface_start(&self) -> bool {
         matches!(self.peek(), "surface" | "layer")
@@ -475,35 +496,34 @@ impl<'a> Parser<'a> {
             metallic: self.push(Op::Number(p.metal))?,
         })
     }
-    fn channels(&mut self, final_output: bool) -> Result<(Surface, f32, Option<Id>)> {
+    fn channels(&mut self, final_output: bool) -> Result<(Surface, Finish)> {
         let mut channels = HashMap::new();
+        let mut finish = Finish::default();
         loop {
             let name = self.take()?;
-            if !matches!(name, "albedo" | "height" | "roughness" | "metallic")
-                && !(final_output && matches!(name, "strength" | "ao"))
-            {
+            let option = final_output && matches!(name, "strength" | "ao" | "preview_tint");
+            if !option && !matches!(name, "albedo" | "height" | "roughness" | "metallic") {
                 return Err(format!(
-                    "invalid channel '{name}' (strength and ao belong on pbr)"
+                    "invalid channel '{name}' (strength, ao and preview_tint belong on pbr)"
                 ));
             }
             self.expect("=")?;
             let value = self.expr(0, 0)?;
-            if name != "albedo" {
-                self.scalar(value)?;
-            }
-            if channels.insert(name, value).is_some() {
-                return Err(format!("duplicate channel '{name}'"));
+            if option {
+                self.finish(&mut finish, name, value)?;
+            } else {
+                if name != "albedo" {
+                    self.scalar(value)?;
+                }
+                if channels.insert(name, value).is_some() {
+                    return Err(format!("duplicate channel '{name}'"));
+                }
             }
             if self.eat(")") {
                 break;
             }
             self.expect(",")?;
         }
-        let strength = channels
-            .get("strength")
-            .map(|&i| self.constant(i))
-            .transpose()?
-            .unwrap_or(0.01);
         let albedo = *channels.get("albedo").ok_or("surface needs albedo")?;
         let zero = self.push(Op::Number(0.0))?;
         let half = self.push(Op::Number(0.5))?;
@@ -514,8 +534,7 @@ impl<'a> Parser<'a> {
                 roughness: *channels.get("roughness").unwrap_or(&half),
                 metallic: *channels.get("metallic").unwrap_or(&zero),
             },
-            strength,
-            channels.get("ao").copied(),
+            finish,
         ))
     }
     fn expr(&mut self, min: u8, depth: u8) -> Result<Id> {

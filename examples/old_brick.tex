@@ -1,0 +1,27 @@
+// Old hand-made brick: uneven courses, burnt headers, chipped edges, soot and lime.
+seed = 8
+// Slow noise bends the courses, fine noise frays the edges.
+dx = (noise(9) - 0.5) * 0.012 + (fbm(40, 3) - 0.5) * 0.012
+dy = (noise(7) - 0.5) * 0.009 + (fbm(48, 3) - 0.5) * 0.010
+b = warp(bricks(12, 4, 0.09, 0.09), dx, dy)
+// A second random value per brick, and grain that starts elsewhere on each one.
+pick = wave(0, 0, b.id * 97)
+face = warp(fbm(12, 6), b.id * 9, b.id * 5)
+sand = fbm(80, 3)
+
+brick = smoothstep(0.10, 0.70, b + (face - 0.5) * 0.9)
+h = brick * (0.45 + pick * 0.15 + face * 0.32) + sand * 0.12
+open = occlusion(h, 0.02, 0.03)
+wear = smoothstep(0.54, 0.66, curvature(h, 0.006)) * smoothstep(0.42, 0.6, fbm(9, 4))
+
+clay = ramp(b.id, 0, "#402a28", 0.12, "#74382b", 0.45, "#9c4a33", 0.8, "#b8623f", 1, "#c98d62")
+body = clay * ramp(face, 0.25, 0.6, 0.5, 1, 0.75, 1.25)
+mortar = ramp(sand, 0.25, "#857b6c", 0.75, "#c2b7a1")
+clean = mix(mortar, mix(body, "#cf9a78", wear * 0.7), brick) * ramp(open, 0.5, 0.6, 0.95, 1)
+
+soot = smoothstep(0.44, 0.68, fbm(3, 5))
+streak = warp(directional_noise(28, 2), (fbm(6, 3) - 0.5) * 0.05, 0)
+lime = smoothstep(0.6, 0.9, streak) * smoothstep(0.42, 0.6, fbm(5, 5))
+pbr(albedo=mix(mix(clean, "#2b2622", soot * 0.5), "#cfc6b4", lime * 0.35), height=h,
+    roughness=ramp(face, 0.3, 0.68, 0.7, 0.92) + (1 - brick) * 0.1 - wear * 0.12,
+    ao=open, strength=0.016)

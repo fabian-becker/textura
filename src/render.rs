@@ -170,6 +170,7 @@ pub struct Maps {
     pub pixels: Vec<Pixel>,
     pub has_ao: bool,
     strength: f32,
+    pub preview_tint: Option<Rgb>,
 }
 impl Maps {
     // UVs point up; image rows point down. Wrap both axes for seamless OpenGL normals.
@@ -265,6 +266,7 @@ pub fn bake(program: &Program, size: usize) -> Result<Maps, String> {
         pixels,
         has_ao: program.ao.is_some(),
         strength: program.strength,
+        preview_tint: program.preview_tint,
     })
 }
 

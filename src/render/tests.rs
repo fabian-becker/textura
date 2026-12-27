@@ -83,6 +83,7 @@ fn seeded_wear_and_presets() {
     for src in [
         include_str!("../../examples/pavers.tex"),
         include_str!("../../examples/foundry.tex"),
+        include_str!("../../examples/old_brick.tex"),
     ] {
         let p = compile(src).unwrap();
         let a = bake(&p, 64).unwrap();
@@ -301,7 +302,7 @@ fn ramps_interpolate_between_stops() {
     assert_eq!(bake(&p, 16).unwrap().pixels[0].albedo, [128, 64, 0]);
 }
 #[test]
-fn move_and_ramp_errors() {
+fn move_ramp_and_tint_errors() {
     for (field, message) in [
         ("warp(noise(4), \"#ffffff\", 0)", "scalar"),
         ("warp(curvature(noise(4), 0.1), 0.1, 0)", "their input"),
@@ -312,14 +313,30 @@ fn move_and_ramp_errors() {
         ("ramp(0.5, 0, 1, 0, 2)", "increase"),
         ("ramp(\"#ffffff\", 0, 1, 1, 2)", "scalar"),
         ("1, height=ramp(0.5, 0, \"#808080\", 1, 1)", "scalar"),
+        ("1, preview_tint=0.5", "preview_tint"),
+        (
+            "1, preview_tint=\"#ffffff\", preview_tint=\"#ffffff\"",
+            "duplicate",
+        ),
     ] {
         let error = compile(&format!("pbr(albedo={field})")).err().unwrap();
         assert!(error.contains(message), "{field}: {error}");
     }
+    assert!(compile("pbr(surface(albedo=1, preview_tint=\"#ffffff\"))").is_err());
     // Each level samples the previous one twice; the node limit stops the doubling.
     let nested = (0..20).fold("a0=noise(4)".to_string(), |s, i| {
         format!("{s} a{}=warp(a{i},a{i},0)", i + 1)
     });
     let error = compile(&format!("{nested} pbr(albedo=a20)")).err().unwrap();
     assert!(error.contains("512"), "{error}");
+}
+#[test]
+fn reference_programs_render() {
+    let reference = include_str!("../../docs/language.md").replace('\r', "");
+    let programs: Vec<_> = reference.split("```text\n").skip(1).collect();
+    assert_eq!(programs.len(), 2);
+    for block in programs {
+        let src = block.split("```").next().unwrap();
+        bake(&compile(src).unwrap_or_else(|e| panic!("{e}\n{src}")), 32).unwrap();
+    }
 }
