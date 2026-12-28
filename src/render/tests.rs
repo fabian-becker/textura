@@ -511,6 +511,26 @@ fn scattered_pieces_vary_within_their_ranges() {
     }
 }
 #[test]
+fn small_pieces_are_flatter() {
+    // As documented, a piece is value * size / largest size high.
+    let options = "size=0.25..1,turn=0,jitter=0,stack=0,value=0.8";
+    let field = |part: &str| probe(&format!("scatter(box(1,1,0.01),8,{options}){part}"));
+    let (height, mask) = (field(""), field(".mask"));
+    let mut sizes = vec![];
+    for cell in 0..64 {
+        let middle = |k: usize| (k as f32 + 0.5) / 8.0;
+        let (u, v) = (middle(cell % 8), middle(cell / 8));
+        // Share of the cell that the piece covers.
+        let covered = (0..400).filter(|i| mask((u - 0.0625 + *i as f32 / 3200.0, v)) > 0.5);
+        let size = covered.count() as f32 / 400.0;
+        let expected = 0.8 * size;
+        assert!((height((u, v)) - expected).abs() < 0.03, "{size}");
+        sizes.push(size);
+    }
+    sizes.sort_by(f32::total_cmp);
+    assert!(sizes[0] < 0.35 && sizes[63] > 0.9, "{sizes:?}");
+}
+#[test]
 fn scattered_pieces_reappear_across_edges() {
     for options in ["size=1.5", "size=0.5..4,layers=2", "size=2,stack=0"] {
         let field = |part: &str| probe(&format!("scatter(disc(0.5,0.2),3,{options}){part}"));
@@ -645,14 +665,24 @@ fn scatter_errors_and_limits() {
             "duplicate scatter option 'size'",
         ),
         ("scatter(DISC,4,size=2..1)", "low..high within 0.05..4"),
-        ("scatter(DISC,4,size=noise(3))", "constant"),
+        ("scatter(DISC,4,size=noise(3))", "size: expected a constant"),
         ("scatter(DISC,4,turn=0..400)", "-360..360"),
         (
             "scatter(DISC,4,jitter=0..1)",
-            "jitter takes a constant within 0..1",
+            "jitter: expected a constant within 0..1",
         ),
-        ("scatter(DISC,4,chance=\"#ffffff\")", "scalar"),
-        ("scatter(DISC,4,layers=17)", "integer in 1..16"),
+        (
+            "scatter(DISC,4,chance=\"#ffffff\")",
+            "chance: expected a scalar",
+        ),
+        (
+            "scatter(DISC,4,layers=17)",
+            "layers: expected integer in 1..16",
+        ),
+        (
+            "scatter(DISC,4,seed=12345)",
+            "seed: expected integer in 0..9999",
+        ),
         ("scatter(DISC,4,size=4,layers=5)", "at most 64"),
     ] {
         let field = field.replace("DISC", disc);

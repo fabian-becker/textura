@@ -942,29 +942,30 @@ impl<'a> Parser<'a> {
                 return Err("scatter takes a stamp, a count and then name=value options".into());
             }
             let value = self.expr(0, depth + 1)?;
-            let mut single = |lo: f32, hi: f32| self.range(name, value, lo, hi, false);
-            match name {
-                "size" => s.size = self.range(name, value, 0.05, 4.0, true)?,
-                "turn" => s.turn = self.range(name, value, -360.0, 360.0, true)?,
-                "value" => s.value = self.range(name, value, 0.0, 1.0, true)?,
-                "jitter" => s.jitter = single(0.0, 1.0)?.0,
-                "stack" => s.stack = single(0.0, 1.0)?.0,
-                "chance" => s.chance = self.scalar(value)?,
-                "layers" => s.layers = self.integer(value, 1, 16)?,
-                "seed" => s.seed = self.integer(value, 0, 9999)? as u32,
+            let mut range = |lo: f32, hi: f32| self.range(value, lo, hi, true);
+            let set = match name {
+                "size" => range(0.05, 4.0).map(|size| s.size = size),
+                "turn" => range(-360.0, 360.0).map(|turn| s.turn = turn),
+                "value" => range(0.0, 1.0).map(|value| s.value = value),
+                "jitter" => self.range(value, 0.0, 1.0, false).map(|r| s.jitter = r.0),
+                "stack" => self.range(value, 0.0, 1.0, false).map(|r| s.stack = r.0),
+                "chance" => self.scalar(value).map(|chance| s.chance = chance),
+                "layers" => self.integer(value, 1, 16).map(|n| s.layers = n),
+                "seed" => self.integer(value, 0, 9999).map(|n| s.seed = n as u32),
                 _ => {
                     return Err(format!(
                         "unknown scatter option '{name}': use size, turn, value, jitter, chance, \
                          layers, stack or seed"
                     ));
                 }
-            }
+            };
+            set.map_err(|e| format!("{name}: {e}"))?
         }
-        let cover = s.layers as f32 * s.size.1 * s.size.1;
-        if cover > MAX_COVER {
+        if s.cover() > MAX_COVER {
             return Err(format!(
-                "this scatter piles up {cover} pieces per point; keep layers * size * size \
-                 at most {MAX_COVER}"
+                "this scatter piles up {} pieces per point; keep layers * size * size \
+                 at most {MAX_COVER}",
+                s.cover()
             ));
         }
         if self.scatters.len() >= MAX_SCATTERS {
@@ -973,27 +974,21 @@ impl<'a> Parser<'a> {
         self.scatters.push(s);
         self.push(Op::Scatter(self.scatters.len() - 1))
     }
-    /// The option value `first`, or the range `first..second`, within `lo..hi`.
-    fn range(
-        &mut self,
-        name: &str,
-        first: Id,
-        lo: f32,
-        hi: f32,
-        allowed: bool,
-    ) -> Result<(f32, f32)> {
-        let a = self.constant(first)?;
-        let b = if self.eat("..") {
-            let second = self.expr(0, 0)?;
-            self.constant(second)?
+    /// The option value `first`, or if allowed the range `first..second`, within `lo..hi`.
+    fn range(&mut self, first: Id, lo: f32, hi: f32, allowed: bool) -> Result<(f32, f32)> {
+        let second = if self.eat("..") {
+            Some(self.expr(0, 0)?)
         } else {
-            a
+            None
         };
-        if a < lo || b > hi || a > b || (a != b && !allowed) {
-            let range = if allowed { " or low..high" } else { "" };
-            return Err(format!("{name} takes a constant{range} within {lo}..{hi}"));
+        let single = second.is_none();
+        match (self.constant(first), self.constant(second.unwrap_or(first))) {
+            (Ok(a), Ok(b)) if (single || allowed) && lo <= a && a <= b && b <= hi => Ok((a, b)),
+            _ => {
+                let range = if allowed { " or low..high" } else { "" };
+                Err(format!("expected a constant{range} within {lo}..{hi}"))
+            }
         }
-        Ok((a, b))
     }
     // Piecewise linear through (position, value) stops, flat outside them.
     fn ramp(&mut self, x: Id, stops: &[Id]) -> Result<Id> {
