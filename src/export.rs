@@ -889,6 +889,27 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
             "at(directional_noise(3, 40), bricks(6, 2, 0.05, 0.08).x + bricks(6, 2, 0.05, 0.08).id * 9,
              bricks(6, 2, 0.05, 0.08).y * 0.4) * bricks(6, 2, 0.05, 0.08)",
         ),
+        ("disc", "disc(0.42, 0.2)"),
+        ("box", "box(0.8, 0.4, 0.1)"),
+        ("polygon", "polygon(5, 0.45, 0.15)"),
+        ("leaf", "leaf(0.5, 0.12)"),
+        (
+            "scatter",
+            "scatter(leaf(0.5, 0.12), 5, size=1..1.6, layers=3)",
+        ),
+        (
+            "scatter_id",
+            "scatter(leaf(0.5, 0.12), 5, size=1..1.6, layers=3).id",
+        ),
+        (
+            "scatter_lumps",
+            "scatter(disc(0.5, 0.5), 7, size=0.4..1.8, layers=3, stack=0)",
+        ),
+        (
+            "scatter_chance",
+            "scatter(polygon(3, 0.5, 0.2), 20, size=0.4..1.2, value=0.5..1,
+             chance=smoothstep(0.45, 0.6, noise(4)))",
+        ),
         ("checker", "checker(8, 8)"),
         ("dots", "dots(6, 6, 0.3, 0.12)"),
         ("wave", "wave(3, 2, 0)"),
@@ -925,7 +946,11 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         "lava",
         "grate",
         "azulejo",
+        "leaf_litter",
+        "pebbles",
     ];
+    /// Also shown as a whole contact sheet in the README.
+    const SHEETS: &[&str] = &["brick", "old_brick", "foundry", "slate", "leaf_litter"];
 
     #[test]
     fn every_example_renders_and_is_in_the_gallery() {
@@ -997,7 +1022,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
                     let maps = bake(&std::fs::read_to_string(src).unwrap(), 1024);
                     let card = sphere_card(&maps, 400).unwrap();
                     write(format!("docs/gallery/{name}.png"), card);
-                    if ["brick", "old_brick", "foundry", "slate"].contains(name) {
+                    if SHEETS.contains(name) {
                         let sheet = contact_sheet(&maps, 2).unwrap();
                         write(format!("docs/{name}.png"), sheet);
                     }

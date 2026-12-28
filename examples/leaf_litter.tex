@@ -1,0 +1,38 @@
+// Forest floor in autumn: beech and maple leaves over twigs and soil.
+seed = 11
+p = grid(1, 1)                                // coordinates across one stamp
+a = atan2(p.x, -p.y)                          // angle from the tip
+r = sqrt(p.x * p.x + p.y * p.y)
+lobes = 1 - abs(sin(a * 3.6))
+edge = (0.17 + 0.25 * lobes + 0.02 * sin(a * 43)) * ramp(abs(a), 0, 1.05, 1.8, 0.9, 2.7, 0.4)
+stalk = smoothstep(0, 0.012, 0.016 - abs(p.x)) * smoothstep(0, 0.1, p.y) * smoothstep(0, 0.02, 0.47 - p.y)
+maple_leaf = max(smoothstep(0, 0.06, edge - r), stalk * 0.4)
+
+twigs = scatter(box(0.045, 0.92, 0.022), 7, size=0.7..2, layers=4, stack=0.6, seed=1)
+beech = scatter(leaf(0.46, 0.08), 8, size=1.1..1.8, layers=4, stack=0.75)
+maple = scatter(maple_leaf, 5, size=1.2..1.7, layers=2, stack=0.55, chance=0.75, seed=2)
+
+// Veins, blotches and curled edges follow each leaf through its own coordinates.
+mx = maple.x
+my = maple.y
+ma = atan2(mx, -my)
+rays = 1 - smoothstep(0, 0.014, abs(sin(ma * 3.6)) * sqrt(mx * mx + my * my) / 3.6 * 2.2)
+rib = 1 - smoothstep(0.004, 0.016, abs(beech.x))
+side = smoothstep(0.80, 0.97, wave(0, 0, (beech.y + abs(beech.x) * 0.8) * 13)) * 0.6
+spots = at(fbm(5, 5), beech.x + beech.id * 7, beech.y + beech.id * 3)
+stain = at(fbm(5, 5), mx + maple.id * 5, my + maple.id * 9)
+
+soil = fbm(40, 5)
+bark = at(directional_noise(3, 24), twigs.y, twigs.x * 3 + twigs.id)
+ground = surface(albedo=ramp(soil, 0.3, "#120d09", 0.7, "#3d2e21"), height=soil * 0.10, roughness=0.95)
+wood = surface(albedo=ramp(bark, 0.2, "#2f2118", 0.8, "#7d6248"), height=0.08 + twigs * 0.22, roughness=0.85)
+tan = ramp(beech.id, 0, "#4b2a17", 0.25, "#8a4f22", 0.5, "#b9762f", 0.75, "#a4541f", 1, "#c99b45")
+brown = surface(albedo=tan * ramp(spots, 0.3, 0.55, 0.6, 1.08) * (1 - side * 0.22) + rib * 0.10,
+                height=0.16 + beech * 0.55 + (rib + side) * 0.012 + spots * 0.05 + abs(beech.x) * 0.12,
+                roughness=ramp(spots, 0.3, 0.8, 0.7, 0.5))
+red = ramp(maple.id, 0, "#c9a227", 0.35, "#d9771e", 0.65, "#b23a1a", 1, "#7f1f17")
+flame = surface(albedo=mix(red, "#5b3418", smoothstep(0.5, 0.75, stain)) * (0.85 + rays * 0.35),
+                height=0.62 + maple * 0.32 + rays * 0.012 + stain * 0.05, roughness=0.55 + stain * 0.2)
+floor = layer(layer(layer(ground, wood, twigs.mask), brown, beech.mask), flame, maple.mask)
+open = occlusion(floor.height, 0.02, 0.10)
+pbr(floor, albedo=floor.albedo * ramp(open, 0.3, 0.6, 0.9, 1), ao=open, strength=0.035)

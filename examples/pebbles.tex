@@ -1,0 +1,31 @@
+// River pebbles half sunk in wet sand. With stack=0 the highest stone wins at each point.
+seed = 6
+p = grid(1, 1)                                // coordinates across one stamp
+px = p.x + (noise(3) - 0.5) * 0.20            // pushed out of round
+py = (p.y + (noise(2) - 0.5) * 0.16) * 1.2
+dome = sqrt(smoothstep(0, 0.40, 0.40 - sqrt(px * px + py * py)))
+big = scatter(dome, 6, size=0.8..1.9, layers=3, value=0.8..1, stack=0, chance=0.7)
+fill = scatter(dome, 19, size=0.5..1.7, layers=4, value=0.8..1, stack=0, seed=1)
+small = fill * 0.42
+
+own = threshold(small, big)
+stone = max(big, small)
+id = mix(fill.id, big.id, own)
+x = mix(fill.x * 0.35, big.x, own)
+y = mix(fill.y * 0.35, big.y, own)
+
+grit = fbm(70, 3)
+sand = 0.13 + grit * 0.05 + fbm(5, 4) * 0.12
+speckle = at(fbm(28, 4), x + id * 5, y)
+bands = at(wave(1, 4, fbm(3, 4) * 1.2), x + id * 7, y + id * 3)
+kind = ramp(id, 0, "#2f3539", 0.18, "#566066", 0.36, "#8c8475", 0.55, "#b9ad98", 0.7, "#83553f", 0.85, "#d5cdbd", 1, "#50605a")
+quartz = smoothstep(0.88, 0.98, bands) * threshold(0.62, fract(id * 31))
+rock = mix(kind * ramp(speckle, 0.3, 0.78, 0.7, 1.12), "#ddd6c6", quartz * 0.7)
+
+show = smoothstep(0, 0.03, stone - sand)
+h = max(stone, sand)
+open = occlusion(h, 0.02, 0.10)
+wet = (1 - smoothstep(0.02, 0.14, h - sand)) * show
+bed = ramp(grit, 0.25, "#54452f", 0.75, "#95825f")
+pbr(albedo=mix(bed, rock, show) * ramp(open, 0.25, 0.5, 0.85, 1) * (1 - wet * 0.35), height=h,
+    roughness=mix(0.8, 0.40 + speckle * 0.25, show) - wet * 0.2, ao=open, strength=0.06)

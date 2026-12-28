@@ -51,6 +51,28 @@ construction.
   </tr>
 </table>
 
+## Scattered shapes
+
+`scatter` strews copies of a stamp over the tile. A stamp is one of these shapes or any
+field that you draw around the middle of the tile.
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="functions/disc.png" width="192" alt="disc(0.42, 0.2)"><br><code>disc(0.42, 0.2)</code><br><code>disc(radius, bevel)</code>: 1 inside, falling to 0 over the bevel.</td>
+    <td width="33%" valign="top"><img src="functions/box.png" width="192" alt="box(0.8, 0.4, 0.1)"><br><code>box(0.8, 0.4, 0.1)</code><br><code>box(width, height, bevel)</code>: twigs, planks, bricks.</td>
+    <td width="33%" valign="top"><img src="functions/polygon.png" width="192" alt="polygon(5, 0.45, 0.15)"><br><code>polygon(5, 0.45, 0.15)</code><br><code>polygon(sides, radius, bevel)</code>: 3..32 sides, chips and shards.</td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><img src="functions/leaf.png" width="192" alt="leaf(0.5, 0.12)"><br><code>leaf(0.5, 0.12)</code><br><code>leaf(width, bevel)</code>: tip up, with a stem.</td>
+    <td width="33%" valign="top"><img src="functions/scatter.png" width="192" alt="leaves lying on each other"><br><code>scatter(leaf(0.5, 0.12), 5, size=1..1.6, layers=3)</code><br><code>scatter(stamp, n, ...)</code>: n×n random places per layer. Pieces lie on each other.</td>
+    <td width="33%" valign="top"><img src="functions/scatter_id.png" width="192" alt="a random value per leaf"><br><code>scatter(leaf(0.5, 0.12), 5, size=1..1.6, layers=3).id</code><br>A value per piece. <code>.x</code> and <code>.y</code> are the coordinates in its stamp, <code>.mask</code> the coverage.</td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top"><img src="functions/scatter_lumps.png" width="192" alt="overlapping stones"><br><code>scatter(disc(0.5, 0.5), 7, size=0.4..1.8, layers=3, stack=0)</code><br>With <code>stack=0</code> the highest point wins: stones and gravel.</td>
+    <td width="33%" valign="top"><img src="functions/scatter_chance.png" width="192" alt="clusters of shards"><br><code>scatter(polygon(3, 0.5, 0.2), 20, size=0.4..1.2, value=0.5..1, chance=smoothstep(0.45, 0.6, noise(4)))</code><br>A field as <code>chance</code> gathers the pieces in clusters.</td>
+  </tr>
+</table>
+
 ## Moving fields
 
 <table>

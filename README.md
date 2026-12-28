@@ -59,6 +59,10 @@ your own.
     <td align="center"><a href="examples/lava.tex"><img src="docs/gallery/lava.png" width="170" alt="Cooling lava with a glowing emission map" title="Cooling lava with a glowing emission map"></a><br><b>lava</b></td>
     <td align="center"><a href="examples/grate.tex"><img src="docs/gallery/grate.png" width="170" alt="Perforated painted steel with an opacity cutout" title="Perforated painted steel with an opacity cutout"></a><br><b>grate</b></td>
     <td align="center"><a href="examples/azulejo.tex"><img src="docs/gallery/azulejo.png" width="170" alt="Hand-painted glazed tiles" title="Hand-painted glazed tiles"></a><br><b>azulejo</b></td>
+    <td align="center"><a href="examples/leaf_litter.tex"><img src="docs/gallery/leaf_litter.png" width="170" alt="Autumn leaves over twigs and soil" title="Autumn leaves over twigs and soil"></a><br><b>leaf_litter</b></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="examples/pebbles.tex"><img src="docs/gallery/pebbles.png" width="170" alt="River pebbles in wet sand" title="River pebbles in wet sand"></a><br><b>pebbles</b></td>
   </tr>
 </table>
 
@@ -234,6 +238,24 @@ glaze = mix("#f0ece0", "#2a55ae", petals)
 -0.5 to 0.5 from the center. What you draw with them tiles by construction.
 [`azulejo.tex`](examples/azulejo.tex) paints its whole ornament this way. To let grain
 follow each unit, sample it at those coordinates: `at(fbm(6, 4), b.x + b.id * 9, b.y)`.
+
+### Scattered shapes
+
+<img src="docs/leaf_litter.png" alt="Leaf litter contact sheet: beech and maple leaves lying on each other" width="636">
+
+```text
+s = scatter(leaf(0.46, 0.08), 8, size=1.1..1.8, layers=4)
+rib = 1 - smoothstep(0.004, 0.016, abs(s.x))
+leaves = surface(albedo=ramp(s.id, 0, "#4b2a17", 1, "#c99b45") + rib * 0.1, height=0.2 + s * 0.6)
+floor = layer(ground, leaves, s.mask)
+```
+
+`scatter(stamp, n, ...)` strews copies of a shape over the tile, with random place, turn,
+size, height and presence. `disc`, `box`, `polygon` and `leaf` are ready to use; any scalar
+field drawn around the middle of the tile works as a stamp too, like the maple leaf in
+[`leaf_litter.tex`](examples/leaf_litter.tex). `s.id`, `s.x` and `s.y` belong to the piece
+on top, so its color and veins follow it. Flat pieces lie on each other; with `stack=0`
+they merge like the stones in [`pebbles.tex`](examples/pebbles.tex).
 
 ### Height effects and presets
 
