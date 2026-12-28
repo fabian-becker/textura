@@ -1,0 +1,38 @@
+// Hand-painted glazed tiles. The ornament is drawn with the coordinates inside each tile.
+seed = 14
+tile = grid(3, 3, 0.012, 0.022)
+hand = (fbm(26, 3) - 0.5) * 0.030           // an unsteady brush
+x = tile.x + hand
+y = tile.y + warp(hand, 0.31, 0.57)
+r = sqrt(x * x + y * y)
+turn = atan2(y, x)
+
+// Rosette: eight petals, a ring and a yellow heart.
+petals = smoothstep(0, 0.014, 0.205 + 0.075 * cos(turn * 8) - r) * smoothstep(0.075, 0.09, r)
+slits = smoothstep(0.55, 0.8, cos(turn * 8)) * smoothstep(0.12, 0.14, r) * smoothstep(0.01, 0.03, 0.235 - r)
+ring = 1 - smoothstep(0.006, 0.014, abs(r - 0.315))
+beads = smoothstep(0.35, 0.6, cos(turn * 24)) * (1 - smoothstep(0.010, 0.020, abs(r - 0.355)))
+heart = 1 - smoothstep(0.045, 0.056, r)
+
+// A quarter of a flower in every corner: four tiles complete it.
+cx = 0.5 - abs(x)
+cy = 0.5 - abs(y)
+c = sqrt(cx * cx + cy * cy)
+leafy = smoothstep(0, 0.014, 0.150 + 0.055 * cos(atan2(cy, cx) * 8) - c) * smoothstep(0.055, 0.068, c)
+bud = 1 - smoothstep(0.030, 0.042, c)
+arc = 1 - smoothstep(0.006, 0.014, abs(c - 0.225))
+
+// Paint pools unevenly, the glaze crazes and stains with age.
+blue = clamp(max(max(petals - slits, max(ring, beads)), max(leafy, arc)))
+gold = max(heart, bud)
+wash = fbm(20, 4)
+cobalt = ramp(wash + (tile.id - 0.5) * 0.25, 0.25, "#16307c", 0.55, "#2a55ae", 0.8, "#6f94d6")
+white = mix("#e4dfcf", "#f6f3ea", tile.id) * ramp(fbm(4, 4), 0.3, 0.92, 0.7, 1.02)
+craze = (1 - smoothstep(0, 0.035, voronoi(34, hand * 0.6, hand * 0.4))) * smoothstep(0.4, 0.6, fbm(5, 3))
+glaze = mix(mix(white, cobalt, blue), ramp(wash, 0.3, "#c8871b", 0.7, "#efc14e"), gold)
+face = mix(glaze, "#7d6a4c", craze * 0.45)
+grout = mix("#8d8371", "#b9ae99", fbm(60, 3))
+body = smoothstep(0.05, 0.6, tile)
+h = tile * (0.78 + tile.id * 0.08) + (fbm(7, 2) - 0.5) * 0.10 - craze * 0.02 + blue * 0.02
+pbr(albedo=mix(grout, face, body), height=h, roughness=mix(0.9, 0.10 + craze * 0.3 + wash * 0.08, body),
+    ao=occlusion(h, 0.012, 0.02), strength=0.012)

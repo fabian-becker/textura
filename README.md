@@ -58,6 +58,7 @@ your own.
   <tr>
     <td align="center"><a href="examples/lava.tex"><img src="docs/gallery/lava.png" width="170" alt="Cooling lava with a glowing emission map" title="Cooling lava with a glowing emission map"></a><br><b>lava</b></td>
     <td align="center"><a href="examples/grate.tex"><img src="docs/gallery/grate.png" width="170" alt="Perforated painted steel with an opacity cutout" title="Perforated painted steel with an opacity cutout"></a><br><b>grate</b></td>
+    <td align="center"><a href="examples/azulejo.tex"><img src="docs/gallery/azulejo.png" width="170" alt="Hand-painted glazed tiles" title="Hand-painted glazed tiles"></a><br><b>azulejo</b></td>
   </tr>
 </table>
 
@@ -219,6 +220,20 @@ result. The exported maps and `material.tres` stay untinted.
 
 The [language reference](docs/language.md) starts with a recipe for materials that do
 not look like plastic.
+
+### Shapes from coordinates
+
+```text
+tile = grid(3, 3, 0.012, 0.022)
+r = sqrt(tile.x * tile.x + tile.y * tile.y)
+petals = smoothstep(0, 0.02, 0.28 + 0.08 * cos(atan2(tile.y, tile.x) * 8) - r)
+glaze = mix("#f0ece0", "#2a55ae", petals)
+```
+
+`grid`, `bricks` and `voronoi` give each unit a random `.id` and its own `.x` and `.y`,
+-0.5 to 0.5 from the center. What you draw with them tiles by construction.
+[`azulejo.tex`](examples/azulejo.tex) paints its whole ornament this way. To let grain
+follow each unit, sample it at those coordinates: `at(fbm(6, 4), b.x + b.id * 9, b.y)`.
 
 ### Height effects and presets
 

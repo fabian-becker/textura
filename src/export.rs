@@ -877,6 +877,18 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         ("voronoi", "voronoi(8)"),
         ("voronoi_id", "voronoi(8).id"),
         ("voronoi_distance", "voronoi(8).distance"),
+        ("grid", "grid(4, 4, 0.06, 0.12)"),
+        ("grid_x", "grid(4, 4).x + 0.5"),
+        (
+            "flower",
+            "smoothstep(0, 0.03, 0.3 + 0.1 * cos(atan2(grid(3, 3).y, grid(3, 3).x) * 6)
+             - sqrt(grid(3, 3).x * grid(3, 3).x + grid(3, 3).y * grid(3, 3).y))",
+        ),
+        (
+            "at",
+            "at(directional_noise(3, 40), bricks(6, 2, 0.05, 0.08).x + bricks(6, 2, 0.05, 0.08).id * 9,
+             bricks(6, 2, 0.05, 0.08).y * 0.4) * bricks(6, 2, 0.05, 0.08)",
+        ),
         ("checker", "checker(8, 8)"),
         ("dots", "dots(6, 6, 0.3, 0.12)"),
         ("wave", "wave(3, 2, 0)"),
@@ -912,6 +924,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         "slate",
         "lava",
         "grate",
+        "azulejo",
     ];
 
     #[test]
