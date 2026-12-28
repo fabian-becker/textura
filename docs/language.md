@@ -73,8 +73,9 @@ at export.
 Longer maps: --size 1024x512, over MCP size and height, one side up to 16 times the other.
 All counts and lengths ("tile width") refer to the shorter side, and the longer side shows
 more of the same: nothing is stretched, counts are rounded so that it tiles. Hexagons,
-herringbones and patterns turned by rotate cannot be rounded that way and do not fit every
-size: the error then names one that works. Whole squares (2:1, 3:1) fit all.
+herringbones and patterns turned by rotate cannot be rounded that way: they are stretched by
+at most 4 %, and if that is not enough, the error names a size that fits. Whole squares (2:1,
+3:1) always do.
 A count of 0 in grid is one tile across the whole map: for a trim sheet, select strips with
 v = grid(0, 0).y + 0.5 and put parts along them with grid(12, 0). Give meshes UVs with the
 proportions of the map.

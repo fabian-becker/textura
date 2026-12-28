@@ -351,8 +351,8 @@ textura eval examples/trim.tex --size 1024x512 --out trim
 
 One side can be up to 16 times the other. Counts, radii and offsets refer to the shorter side,
 and the longer one shows more of the same, so a brick keeps its shape and the edges still meet.
-Hexagons, herringbones and patterns turned by `rotate` do not fit every size without being
-stretched; the error then names a size that works, and whole squares such as 2:1 always do.
+Hexagons, herringbones and patterns turned by `rotate` are stretched by at most 4 % to fit. If
+that is not enough, the error names a size that works; whole squares such as 2:1 always do.
 For a trim sheet, a count of 0 makes a `grid` span the whole map: [`trim.tex`](examples/trim.tex)
 picks its strips by `grid(0, 0).y` and lines up rivets with `grid(12, 0)`. A map covers the UV
 range 0 to 1 once, so the UVs of a mesh need the same proportions.
