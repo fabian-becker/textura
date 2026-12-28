@@ -77,28 +77,58 @@ impl Image {
 
     /// The edges that do not continue each other when the image is repeated.
     pub fn seam(&self) -> Option<&'static str> {
-        // Mean difference between line `i` and the one before it, which is the last for line 0.
-        let step =
-            |i: usize, lines: usize, length: usize, texel: &dyn Fn(usize, usize) -> usize| {
-                let before = (i + lines - 1) % lines;
-                let difference = |k: usize| {
-                    let (a, b) = (self.texels[texel(i, k)], self.texels[texel(before, k)]);
-                    (0..4).map(|c| a[c].abs_diff(b[c]) as f64).sum::<f64>()
-                };
-                (0..length).map(difference).sum::<f64>() / (length as f64 * 4.0 * 65535.0)
-            };
-        // An edge may be as rough as the roughest place within the image.
-        let open = |lines: usize, length: usize, texel: &dyn Fn(usize, usize) -> usize| {
-            let inside = (1..lines).map(|i| step(i, lines, length, texel));
-            step(0, lines, length, texel) > 1.25 * inside.fold(0.0, f64::max) + 0.01
-        };
         let (w, h) = (self.width, self.height);
-        match (open(w, h, &|x, y| y * w + x), open(h, w, &|y, x| y * w + x)) {
+        match (
+            self.open(w, h, |x, y| y * w + x),
+            self.open(h, w, |y, x| y * w + x),
+        ) {
             (true, true) => Some("opposite edges"),
             (true, false) => Some("left and right edges"),
             (false, true) => Some("top and bottom edges"),
             (false, false) => None,
         }
+    }
+    /// Whether the last of `lines` lines breaks off where the first one follows. `texel` finds
+    /// texel `k` of line `i`, where `k` is below `length`.
+    fn open(&self, lines: usize, length: usize, texel: impl Fn(usize, usize) -> usize) -> bool {
+        // So small a pattern has no inside to compare with.
+        if lines < 8 {
+            return false;
+        }
+        let difference = |i: usize, j: usize, k: usize| {
+            let (a, b) = (self.texels[texel(i, k)], self.texels[texel(j, k)]);
+            (0..4).map(|c| a[c].abs_diff(b[c]) as u64).sum::<u64>()
+        };
+        let mean = |sum: u64| sum as f64 / (length as f64 * 4.0 * 65535.0);
+        // For each line the step from the one before it, and how much of that the steps beside it
+        // leave unexplained: an outline takes several lines, but a cut only one.
+        let (mut steps, mut sudden) = (vec![0; lines], vec![0; lines]);
+        let last = lines - 1;
+        for k in 0..length {
+            let (mut before, mut here) = (difference(last, last - 1, k), difference(0, last, k));
+            for i in 0..lines {
+                let next = if i == last { 0 } else { i + 1 };
+                let after = difference(next, i, k);
+                steps[i] += here;
+                sudden[i] += here.saturating_sub(before.max(after));
+                (before, here) = (here, after);
+            }
+        }
+        // Not the largest inner value, or a single hard line would excuse everything.
+        let mut inside = sudden[2..last].to_vec();
+        inside.sort_unstable();
+        let usual = inside[inside.len() - 1 - inside.len() / 20];
+        if mean(sudden[0]) <= 2.0 * mean(usual) + 0.015 {
+            return false;
+        }
+        // The edge may be a hard line of a pattern. Then such lines divide the image evenly, as
+        // between patches of random colors, or the two lines at the edge also meet inside.
+        let hard = |i: usize| 2 * steps[i] >= steps[0];
+        let even = |n: usize| lines.is_multiple_of(n) && (1..n).all(|k| hard(k * lines / n));
+        let near = 0.4 * mean(steps[0]) + 0.004;
+        let same = |i, j| mean((0..length).map(|k| difference(i, j, k)).sum()) <= near;
+        let meet = |i| same(i - 1, last) && same(i, 0) || same(i - 1, 0) && same(i, last);
+        !(3..=lines / 8).any(even) && !(1..lines).any(|i| hard(i) && meet(i))
     }
 
     /// Make the image seamless. Strips at all edges, `share` of its size wide, fade into a copy
@@ -352,6 +382,86 @@ pub mod tests {
             &loaded,
             "with those of the other images",
         );
+    }
+    #[test]
+    fn crops_are_told_from_hard_lines_at_the_edge() {
+        type Texel = Box<dyn Fn(usize, usize) -> f32>;
+        let picture = |(w, h): (usize, usize), texel: &dyn Fn(usize, usize) -> f32| {
+            let texel = |i: usize| (texel(i % w, i / w).clamp(0.0, 1.0) * 65535.0) as u16;
+            Image {
+                width: w,
+                height: h,
+                texels: (0..w * h)
+                    .map(|i| {
+                        [[texel(i); 3], [65535; 3]].concat()[..4]
+                            .try_into()
+                            .unwrap()
+                    })
+                    .collect(),
+            }
+        };
+        let random =
+            |i: usize, j: usize| ((i * 7919 + j * 104_729 + i * j * 31) % 251) as f32 / 250.0;
+        // 8 rows of 4 bricks on 256 texels, each with its own color, mortar of soft edges and grain.
+        let bricks = move |x: usize, y: usize| {
+            let (row, x) = (y % 256 / 32, (x + y % 256 / 32 * 32) % 256);
+            let edge = |t: usize, length: usize| (t % length).min(length - 1 - t % length) as f32;
+            let inside = (edge(x, 64).min(edge(y, 32)) / 2.0).min(1.0);
+            let brick = 0.3 + 0.3 * random(x / 64, row + 9);
+            0.8 + (brick - 0.8) * inside + 0.04 * random(x, y % 256)
+        };
+        // Wherever they are cut, whole bricks tile, and other cuts do not.
+        let mut found = 0;
+        for k in 0..20 {
+            let (dx, dy) = (k * 37 % 256, k * 59 % 256);
+            let whole = picture((256, 256), &|x, y| bricks(x + dx, y + dy));
+            assert_eq!(whole.seam(), None, "{dx} {dy}");
+            let size = (130 + k * 7, 125 + k * 6);
+            let cut = picture(size, &|x, y| bricks(x + dx, y + dy));
+            found += cut.seam().is_some() as usize;
+        }
+        assert!(found >= 19, "{found} of 20");
+        // One hard line inside does not excuse the edges.
+        let gradient = |x: usize, _| {
+            if x / 2 == 32 {
+                1.0
+            } else {
+                0.2 + x as f32 / 230.0
+            }
+        };
+        let edges = picture((128, 128), &gradient).seam();
+        assert_eq!(edges, Some("left and right edges"));
+        // Art of few hard lines tiles, also with one of them at its edge.
+        let line = |x: usize, y: usize, every: usize, wide: usize| {
+            [0.9, 0.1][(x % every < wide || y % every < wide) as usize]
+        };
+        let art: [(&str, Texel); 7] = [
+            ("one thin line", Box::new(move |x, y| line(x, y, 128, 1))),
+            (
+                "a frame",
+                Box::new(move |x, y| line(x, y, 128, 5) + 0.04 * random(x, y)),
+            ),
+            ("a lattice", Box::new(move |x, y| line(x, y, 32, 2))),
+            (
+                "large squares",
+                Box::new(|x, y| ((x / 64 + y / 64) % 2) as f32),
+            ),
+            ("stripes", Box::new(|x, _| [0.2, 0.7][x / 32 % 2])),
+            (
+                "patches of all sizes",
+                Box::new(move |x, y| random(x * x / 400, y * y / 400)),
+            ),
+            ("patches", Box::new(move |x, y| random(x / 32 + 3, y / 32))),
+        ];
+        for (name, texel) in art {
+            for shift in [0, 1, 2, 5, 64, 100, 127] {
+                let moved = |x: usize, y: usize| texel((x + shift) % 128, (y + shift) % 128);
+                let image = picture((128, 128), &moved);
+                assert_eq!(image.seam(), None, "{name} moved by {shift}");
+            }
+        }
+        // Too small to tell: a palette, or a pattern of a few texels.
+        assert_eq!(picture((3, 5), &random).seam(), None);
     }
     #[test]
     fn open_edges_are_found_and_blended() {
