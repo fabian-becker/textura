@@ -1,0 +1,28 @@
+// Old hexagonal terracotta tiles in lime mortar, waxed and hollowed by footsteps.
+seed = 5
+wobble = (fbm(26, 3) - 0.5) * 0.008
+t = warp(hexagons(7, 0.05, 0.06), wobble, wobble)
+pick = fract(t.id * 57)
+r = sqrt(t.x * t.x + t.y * t.y)
+rim = smoothstep(0.30, 0.52, r)
+
+// Every tile has its own clouds in the clay, its own tilt and a hollow in the middle.
+clay = at(fbm(9, 6), t.x * 0.4 + t.id * 7, t.y * 0.4 + t.id * 3)
+speck = fbm(90, 3)
+chip = smoothstep(0.645, 0.67, fbm(17, 5) + rim * 0.10) * threshold(0.45, pick)
+face = smoothstep(0.03, 0.7, t)
+body = face * (1 - chip * 0.45)
+
+tone = ramp(t.id, 0, "#6b2f1f", 0.18, "#93432a", 0.5, "#ad5833", 0.8, "#bf7145", 1, "#cf9565")
+baked = tone * ramp(clay, 0.25, 0.72, 0.75, 1.20) * (0.92 + speck * 0.16)
+trodden = (1 - rim) * smoothstep(0.35, 0.65, fbm(4, 5))
+worn = mix(mix(baked, "#d09a70", trodden * 0.35), "#c07a55", chip * 0.8)
+lime = ramp(speck, 0.25, "#7d7262", 0.75, "#b3a792")
+soot = smoothstep(0.45, 0.75, fbm(3, 6))
+
+tilt = (t.x * (pick - 0.5) + t.y * (t.id - 0.5)) * 0.20
+relief = 0.12 + body * 0.60 + clay * 0.07 + speck * 0.04 - (1 - rim) * 0.05 + tilt * face
+open = occlusion(relief, 0.02, 0.03)
+albedo = mix(lime, worn, face) * (1 - soot * 0.30) * ramp(open, 0.4, 0.5, 0.9, 1)
+pbr(albedo=albedo, height=relief, ao=open, strength=0.022,
+    roughness=mix(0.92, 0.55 - trodden * 0.22 + clay * 0.12 + chip * 0.3, face) + soot * 0.08)

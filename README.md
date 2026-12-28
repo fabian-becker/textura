@@ -63,6 +63,8 @@ your own.
   </tr>
   <tr>
     <td align="center"><a href="examples/pebbles.tex"><img src="docs/gallery/pebbles.png" width="170" alt="River pebbles in wet sand" title="River pebbles in wet sand"></a><br><b>pebbles</b></td>
+    <td align="center"><a href="examples/parquet.tex"><img src="docs/gallery/parquet.png" width="170" alt="Oak parquet in a herringbone" title="Oak parquet in a herringbone"></a><br><b>parquet</b></td>
+    <td align="center"><a href="examples/tomettes.tex"><img src="docs/gallery/tomettes.png" width="170" alt="Old hexagonal terracotta tiles" title="Old hexagonal terracotta tiles"></a><br><b>tomettes</b></td>
   </tr>
 </table>
 
@@ -234,10 +236,11 @@ petals = smoothstep(0, 0.02, 0.28 + 0.08 * cos(atan2(tile.y, tile.x) * 8) - r)
 glaze = mix("#f0ece0", "#2a55ae", petals)
 ```
 
-`grid`, `bricks` and `voronoi` give each unit a random `.id` and its own `.x` and `.y`,
--0.5 to 0.5 from the center. What you draw with them tiles by construction.
+`grid`, `bricks`, `hexagons`, `herringbone` and `voronoi` give each unit a random `.id` and
+its own `.x` and `.y`, -0.5 to 0.5 from the center. What you draw with them tiles by construction.
 [`azulejo.tex`](examples/azulejo.tex) paints its whole ornament this way. To let grain
-follow each unit, sample it at those coordinates: `at(fbm(6, 4), b.x + b.id * 9, b.y)`.
+follow each unit, sample it at those coordinates: `at(fbm(6, 4), b.x + b.id * 9, b.y)`. That is how
+the grain runs along every plank of [`parquet.tex`](examples/parquet.tex).
 
 ### Scattered shapes
 

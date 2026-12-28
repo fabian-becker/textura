@@ -877,6 +877,9 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         ("voronoi", "voronoi(8)"),
         ("voronoi_id", "voronoi(8).id"),
         ("voronoi_distance", "voronoi(8).distance"),
+        ("hexagons", "hexagons(7, 0.06, 0.1)"),
+        ("herringbone", "herringbone(1, 4, 0.06, 0.1)"),
+        ("zigzag", "rotate(herringbone(1, 6, 0, 0.1), 1, 1).id"),
         ("grid", "grid(4, 4, 0.06, 0.12)"),
         ("grid_x", "grid(4, 4).x + 0.5"),
         (
@@ -948,6 +951,8 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         "azulejo",
         "leaf_litter",
         "pebbles",
+        "parquet",
+        "tomettes",
     ];
     /// Also shown as a whole contact sheet in the README.
     const SHEETS: &[&str] = &["brick", "old_brick", "foundry", "slate", "leaf_litter"];

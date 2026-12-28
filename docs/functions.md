@@ -33,6 +33,11 @@ All fields tile seamlessly. Signatures, ranges and limits are in the
     <td width="33%" valign="top"><img src="functions/wave.png" width="192" alt="wave(3, 2, 0)"><br><code>wave(3, 2, 0)</code><br><code>wave(x, y, phase)</code>: integer frequencies, phase in turns.</td>
     <td width="33%" valign="top"><img src="functions/scratches.png" width="192" alt="scratches(9, 0.04, 30)"><br><code>scratches(9, 0.04, 30)</code><br><code>scratches(n, width, degrees)</code>: n×n tapered lines.</td>
   </tr>
+  <tr>
+    <td width="33%" valign="top"><img src="functions/hexagons.png" width="192" alt="hexagons(7, 0.06, 0.1)"><br><code>hexagons(7, 0.06, 0.1)</code><br><code>hexagons(n, gap, bevel)</code>: about n across, rounded so that they stay regular.</td>
+    <td width="33%" valign="top"><img src="functions/herringbone.png" width="192" alt="herringbone(1, 4, 0.06, 0.1)"><br><code>herringbone(1, 4, 0.06, 0.1)</code><br><code>herringbone(n, ratio, gap, bevel)</code>: planks <code>ratio</code> times as long as wide.</td>
+    <td width="33%" valign="top"><img src="functions/zigzag.png" width="192" alt="herringbone turned by 45 degrees"><br><code>rotate(herringbone(1, 6, 0, 0.1), 1, 1).id</code><br>Turned by 45 degrees: the usual parquet. Both have <code>.id</code>, <code>.x</code> and <code>.y</code>.</td>
+  </tr>
 </table>
 
 ## Coordinates and math
@@ -43,7 +48,7 @@ construction.
 <table>
   <tr>
     <td width="33%" valign="top"><img src="functions/grid.png" width="192" alt="grid(4, 4, 0.06, 0.12)"><br><code>grid(4, 4, 0.06, 0.12)</code><br><code>grid(columns, rows, gap, bevel)</code>: aligned tiles. Gap and bevel are optional.</td>
-    <td width="33%" valign="top"><img src="functions/grid_x.png" width="192" alt="grid(4, 4).x + 0.5"><br><code>grid(4, 4).x + 0.5</code><br><code>.x</code> and <code>.y</code> run from −0.5 to 0.5 in each unit; <code>bricks</code> and <code>voronoi</code> have them too.</td>
+    <td width="33%" valign="top"><img src="functions/grid_x.png" width="192" alt="grid(4, 4).x + 0.5"><br><code>grid(4, 4).x + 0.5</code><br><code>.x</code> and <code>.y</code> run from −0.5 to 0.5 in each unit; the other patterns have them too.</td>
     <td width="33%" valign="top"><img src="functions/flower.png" width="192" alt="a flower on every tile"><br><code>smoothstep(0, 0.03, 0.3 + 0.1 * cos(atan2(p.y, p.x) * 6) - sqrt(p.x * p.x + p.y * p.y))</code><br>With <code>p = grid(3, 3)</code>. Also <code>pow</code>, <code>mod</code>, <code>floor</code>, <code>fract</code>, <code>sin</code> and <code>pi</code>.</td>
   </tr>
   <tr>
