@@ -11,7 +11,7 @@ fn recipe_periodicity() {
     ] {
         let program = compile(src).unwrap();
         let mut state = State::new(&program);
-        let fields: Vec<_> = program.nodes.iter().map(|_| None).collect();
+        let ready = Ready::new(&program);
         let steps: Vec<_> = (0..program.nodes.len())
             .map(|node| Step {
                 node,
@@ -22,7 +22,7 @@ fn recipe_periodicity() {
             let u = (i as f32 + 0.5) / 64.0;
             let mut sample = |x, y| {
                 program
-                    .sample((x, y), 0, &steps, &fields, &mut state)
+                    .sample((x, y), 0, &steps, &ready, &mut state)
                     .unwrap();
                 program.pixel(&state.values)
             };
@@ -98,12 +98,12 @@ fn seeded_wear_and_presets() {
     }
     let p = compile("pbr(albedo=scratches(5,0.15,32),height=directional_noise(2,32))").unwrap();
     let mut state = State::new(&p);
-    let fields: Vec<_> = p.nodes.iter().map(|_| None).collect();
-    let steps = p.plan(&[p.albedo, p.height], &fields);
+    let ready = Ready::new(&p);
+    let steps = p.plan(&[p.albedo, p.height], &ready);
     for i in 0..64 {
         let t = i as f32 / 64.0;
         let mut sample = |uv| {
-            p.sample(uv, 0, &steps, &fields, &mut state).unwrap();
+            p.sample(uv, 0, &steps, &ready, &mut state).unwrap();
             p.pixel(&state.values)
         };
         assert_eq!(sample((t, 0.25)), sample((t - 1.0, 1.25)));
@@ -219,7 +219,7 @@ fn emission_and_opacity_errors() {
 
 #[test]
 fn cells_are_continuous_across_both_seams() {
-    for part in [None, Some(Part::X), Some(Part::Y), Some(Part::Distance)] {
+    for part in [None, Some(Part::X), Some(Part::Y), Some(Part::Extra)] {
         for i in 0..64 {
             let v = i as f32 / 64.0;
             let sample = |x, y| {
@@ -275,16 +275,22 @@ fn arithmetic_and_types() {
     }
 }
 
-/// Evaluate `field` as height at any UV, without baking.
-fn at(field: &str, uv: (f32, f32)) -> f32 {
-    let p = compile(&format!("seed=3 pbr(albedo=0, height={field})")).unwrap();
-    let fields: Vec<_> = p.nodes.iter().map(|_| None).collect();
-    let steps = p.plan(&[p.height], &fields);
-    let mut state = State::new(&p);
-    p.sample(uv, 0, &steps, &fields, &mut state).unwrap();
-    state.values[p.height][0]
+/// `field` as height, ready to be read at any UV without baking.
+fn probe(field: &str) -> impl Fn((f32, f32)) -> f32 + use<> {
+    let src = format!("seed=3 pbr(albedo=0, height={field})");
+    let p = compile(&src).unwrap_or_else(|e| panic!("{field}: {e}"));
+    let ready = prepare(&p, 128, &[p.height], &mut Budget::default()).unwrap();
+    let steps = p.plan(&[p.height], &ready);
+    move |uv| {
+        let mut state = State::new(&p);
+        p.sample(uv, 0, &steps, &ready, &mut state).unwrap();
+        state.values[p.height][0]
+    }
 }
-const GENERATORS: [&str; 13] = [
+fn at(field: &str, uv: (f32, f32)) -> f32 {
+    probe(field)(uv)
+}
+const GENERATORS: [&str; 19] = [
     "noise(5)",
     "fbm(4,3)",
     "directional_noise(3,9)",
@@ -298,6 +304,12 @@ const GENERATORS: [&str; 13] = [
     "voronoi(5,0.01,0.02).distance",
     "dots(4,3,0.4,0.2)",
     "wave(2,3,noise(2))",
+    "disc(0.5,0.3)",
+    "box(1,0.8,0.2)",
+    "polygon(5,0.5,0.2)",
+    "leaf(0.7,0.2)",
+    "scatter(polygon(3,0.5,0.4),3,size=0.4..2.5,layers=3)",
+    "scatter(leaf(0.6,0.3),2,size=1..3,stack=0,chance=noise(2)+0.4).mask",
 ];
 #[test]
 fn moved_fields_stay_seamless() {
@@ -307,10 +319,11 @@ fn moved_fields_stay_seamless() {
             format!("rotate({f}, 2, -1)"),
             format!("rotate(warp({f}, noise(3)*0.1, 0), 1, 1)"),
         ] {
+            let value = probe(&moved);
             for i in 0..32 {
                 let t = (i as f32 + 0.5) / 32.0;
                 for (a, b) in [((0.0, t), (0.999999, t)), ((t, 0.0), (t, 0.999999))] {
-                    let gap = (at(&moved, a) - at(&moved, b)).abs();
+                    let gap = (value(a) - value(b)).abs();
                     assert!(gap < 0.002, "{moved} at {a:?}: {gap}");
                 }
             }
@@ -398,6 +411,273 @@ fn units_have_an_id_and_centered_coordinates() {
         assert_eq!((a.albedo, a.roughness), (b.albedo, b.roughness));
     }
 }
+/// Points spread over the tile, away from the edges of small patterns.
+fn points(count: usize) -> impl Iterator<Item = (f32, f32)> {
+    (0..count).map(|i| ((i as f32 * 0.618034).fract(), (i as f32 * 0.754878).fract()))
+}
+#[test]
+fn shapes_have_the_stated_size() {
+    for (shape, inside, outside) in [
+        ("disc(0.3,B)", (0.0, -0.29), (0.22, 0.22)),
+        ("box(0.8,0.2,B)", (0.39, -0.09), (0.39, 0.11)),
+        // A hexagon with a corner on top has flat sides on the left and right.
+        ("polygon(6,0.4,B)", (0.0, -0.39), (0.35, 0.0)),
+        ("polygon(3,0.4,B)", (0.33, 0.19), (0.0, 0.21)),
+        // The tip is at the top and the stem at the bottom.
+        ("leaf(0.6,B)", (0.0, -0.45), (0.1, -0.42)),
+        ("leaf(0.6,B)/0.4", (0.0, 0.47), (0.03, 0.45)),
+    ] {
+        let hard = probe(&shape.replace('B', "0.001"));
+        let place = |(x, y): (f32, f32)| (0.5 + x, 0.5 + y);
+        assert_eq!(hard(place(inside)), 1.0, "{shape}");
+        assert_eq!(hard(place(outside)), 0.0, "{shape}");
+    }
+    // The bevel rises inwards from the outline.
+    let disc = probe("disc(0.4,0.2)");
+    for (x, value) in [(0.4, 0.0), (0.3, 0.5), (0.2, 1.0), (0.0, 1.0)] {
+        assert!((disc((0.5 + x, 0.5)) - value).abs() < 0.0001, "{x}");
+    }
+    let leaf = probe("leaf(0.6,0.001)");
+    let widest = (0..100).flat_map(|y| (0..100).map(move |x| (x, y)));
+    let widest = widest
+        .filter(|&(x, y)| leaf((0.5 + x as f32 / 200.0, y as f32 / 100.0)) > 0.5)
+        .map(|(x, _)| x)
+        .max();
+    assert!((58..=60).contains(&widest.unwrap()), "{widest:?}");
+}
+#[test]
+fn scatter_draws_the_stamp_in_every_cell() {
+    let compare = |scattered: &str, expected: &str, most: f32| {
+        let (scattered, expected) = (probe(scattered), probe(expected));
+        for uv in points(300) {
+            let (a, b) = (scattered(uv), expected(uv));
+            assert!((a - b).abs() < most, "{uv:?}: {a} {b}");
+        }
+    };
+    let still = "jitter=0,turn=0,stack=0";
+    let stamp = "polygon(3,0.5,0.4)";
+    let grid = |x: &str, y: &str| format!("at({stamp},{x},{y})");
+    // Without randomness, a scatter is the stamp repeated on a grid.
+    let plain = format!("scatter({stamp},3,{still})");
+    compare(&plain, &grid("grid(3,3).x", "grid(3,3).y"), 0.03);
+    // Any field works, in the coordinates of the stamp square.
+    let own = format!("scatter(0.7-abs(grid(1,1).x)-abs(grid(1,1).y),2,{still})");
+    let repeated = "max(0,0.7-abs(grid(2,2).x)-abs(grid(2,2).y))";
+    compare(&own, repeated, 0.03);
+    // A quarter turn clockwise: the corner that pointed up points right.
+    let turned = format!("scatter({stamp},3,jitter=0,turn=90,stack=0)");
+    compare(&turned, &grid("grid(3,3).y", "0-grid(3,3).x"), 0.03);
+    // Every other layer is shifted by half a cell.
+    let layers = format!("scatter(disc(0.3,0.3),2,{still},layers=2)");
+    let both = "max(at(disc(0.3,0.3),grid(2,2).x,grid(2,2).y),
+        at(disc(0.3,0.3),warp(grid(2,2),0.25,0.25).x,warp(grid(2,2),0.25,0.25).y))";
+    compare(&layers, both, 0.03);
+    // A constant size and value, and what the pieces know about themselves.
+    let half = format!("scatter(disc(0.5,0.4),1,{still},size=0.5,value=0.6)");
+    assert!((at(&half, (0.5, 0.5)) - 0.6).abs() < 0.001);
+    assert_eq!(at(&half, (0.76, 0.5)), 0.0);
+    for (part, value) in [("x", -0.4), ("y", 0.2), ("mask", 1.0)] {
+        let got = at(&format!("{half}.{part}"), (0.3, 0.6));
+        assert!((got - value).abs() < 0.0001, "{part}: {got}");
+    }
+}
+#[test]
+fn scattered_pieces_vary_within_their_ranges() {
+    let options = "jitter=0,stack=0,size=0.4..1,turn=-30..30,value=0.5..0.8";
+    let field = |part: &str| probe(&format!("scatter(box(1,1,0.01),6,{options}){part}"));
+    let (relief, x, y) = (field(""), field(".x"), field(".y"));
+    let (mut sizes, mut turns, mut values) = (vec![], vec![], vec![]);
+    for cell in 0..36 {
+        let center = ((cell % 6) as f32 + 0.5, (cell / 6) as f32 + 0.5);
+        // A step of a tenth of a cell to the right, seen by the piece.
+        let uv = ((center.0 + 0.1) / 6.0, center.1 / 6.0);
+        let (dx, dy) = (x(uv), y(uv));
+        let size = 0.1 / dx.hypot(dy);
+        sizes.push(size);
+        turns.push((-dy).atan2(dx).to_degrees());
+        // Smaller pieces are flatter in proportion.
+        values.push(relief(uv) / size);
+    }
+    for (name, found, lo, hi) in [
+        ("size", sizes, 0.4, 1.0),
+        ("turn", turns, -30.0, 30.0),
+        ("value", values, 0.5, 0.8),
+    ] {
+        let low = found.iter().copied().fold(f32::INFINITY, f32::min);
+        let high = found.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+        let margin = (hi - lo) * 0.15;
+        assert!(low > lo - 0.01 && low < lo + margin, "{name} from {low}");
+        assert!(high < hi + 0.01 && high > hi - margin, "{name} to {high}");
+    }
+}
+#[test]
+fn scattered_pieces_reappear_across_edges() {
+    for options in ["size=1.5", "size=0.5..4,layers=2", "size=2,stack=0"] {
+        let field = |part: &str| probe(&format!("scatter(disc(0.5,0.2),3,{options}){part}"));
+        let (relief, id, x, mask) = (field(""), field(".id"), field(".x"), field(".mask"));
+        let mut shared = 0;
+        for i in 0..200 {
+            let t = (i as f32 + 0.5) / 200.0;
+            for (a, b) in [((0.0, t), (0.999999, t)), ((t, 0.0), (t, 0.999999))] {
+                assert!((relief(a) - relief(b)).abs() < 0.001, "{options} {a:?}");
+                assert!((mask(a) - mask(b)).abs() < 0.001, "{options} {a:?}");
+                // The same piece on both sides, continued at the same place.
+                if mask(a) > 0.99 {
+                    assert_eq!(id(a), id(b), "{options} {a:?}");
+                    assert!((x(a) - x(b)).abs() < 0.001, "{options} {a:?}");
+                    shared += 1;
+                }
+            }
+        }
+        assert!(shared > 100, "{options}: {shared}");
+    }
+}
+#[test]
+fn overlaps_resolve_by_rank_or_by_height() {
+    let discs = |options: &str| format!("scatter(disc(0.5,0.4),4,size=1.8,jitter=0,{options})");
+    // stack=1 leaves only the rank of the piece on top. Every layer covers the whole tile
+    // here, so that piece is always one of the last layer.
+    let pile = discs("layers=3,stack=1");
+    let (relief, id) = (probe(&pile), probe(&format!("{pile}.id")));
+    let mut seen: Vec<_> = points(400).map(|uv| (id(uv), relief(uv))).collect();
+    seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    assert!(seen.iter().all(|(_, rank)| (0.666..=1.0).contains(rank)));
+    let (mut pieces, mut agree) = (0, 0);
+    for piece in seen.chunk_by(|a, b| a.0 == b.0) {
+        // Points on an outline are a mix with the next piece.
+        let rank = piece[piece.len() / 2].1;
+        agree += piece.iter().filter(|p| (p.1 - rank).abs() < 0.001).count();
+        pieces += 1;
+    }
+    assert!(
+        (8..=16).contains(&pieces) && agree > 360,
+        "{pieces} {agree}"
+    );
+
+    // stack=0 takes the highest point, so another layer can only add to the relief.
+    let [one, two] = [1, 2].map(|n| discs(&format!("layers={n},stack=0")));
+    let [low, high] = [&one, &two].map(|s| probe(s));
+    let [low_id, high_id] = [&one, &two].map(|s| probe(&format!("{s}.id")));
+    let mut kept = 0;
+    for uv in points(300) {
+        assert!(high(uv) >= low(uv), "{uv:?}");
+        if low_id(uv) == high_id(uv) {
+            assert_eq!(low(uv), high(uv), "{uv:?}");
+            kept += 1;
+        }
+    }
+    assert!((50..250).contains(&kept), "{kept}");
+}
+#[test]
+fn chance_is_read_at_each_piece() {
+    let mask = |chance: &str| {
+        let options = format!("jitter=0,turn=0,chance={chance}");
+        probe(&format!("scatter(box(1,1,0.01),8,{options}).mask"))
+    };
+    let covered = |chance: &str| {
+        let mask = mask(chance);
+        points(512).filter(|&uv| mask(uv) > 0.5).count()
+    };
+    assert_eq!((covered("0"), covered("1")), (0, 512));
+    assert!((180..330).contains(&covered("0.5")));
+    // Whole cells are there or not, by the field value at their center.
+    let right = mask("threshold(0,grid(1,1).x+grid(1,1).y*0.1)");
+    for (u, v) in points(300) {
+        assert_eq!(right((u, v)) > 0.5, u > 0.5, "{u} {v}");
+    }
+}
+#[test]
+fn scatter_is_seeded_and_works_with_other_nodes() {
+    let bake = |seed: u32, src: &str| {
+        let p = compile(&format!("seed={seed} {src}")).unwrap_or_else(|e| panic!("{e}: {src}"));
+        bake(&p, 64).unwrap().pixels
+    };
+    let leaves = "leaf(0.6,0.1),5,size=0.5..2,layers=2,chance=0.8";
+    let show = |options: &str, height: &str| {
+        format!(
+            "s=scatter({leaves}{options}) pbr(albedo=s.id,height={height},roughness=s.x+0.5,metallic=s.mask)"
+        )
+    };
+    let plain = bake(1, &show("", "s"));
+    assert_eq!(plain, bake(1, &show("", "s")));
+    assert_ne!(plain, bake(2, &show("", "s")));
+    assert_ne!(plain, bake(1, &show(",seed=1", "s")));
+    // The pieces keep their fields when a filter has rasterized the relief.
+    let filtered = bake(1, &show("", "erode(s,0.05)"));
+    for (a, b) in filtered.iter().zip(&plain) {
+        assert_eq!(
+            (a.albedo, a.roughness, a.metallic),
+            (b.albedo, b.roughness, b.metallic)
+        );
+    }
+    assert!(
+        filtered
+            .iter()
+            .zip(&plain)
+            .any(|(a, b)| a.height < b.height)
+    );
+    // Stamps and chances may use filters, and stamps may hold other scatters.
+    let sharp = bake(1, "pbr(albedo=scatter(disc(0.4,0.01),3))");
+    let small = bake(1, "pbr(albedo=scatter(erode(disc(0.4,0.01),0.1),3))");
+    let sum = |pixels: &[Pixel]| pixels.iter().map(|p| p.albedo[0] as u32).sum::<u32>();
+    assert!(sum(&small) < sum(&sharp) * 3 / 4);
+    let flowers = "petal=scatter(leaf(0.5,0.1),2)*disc(0.5,0.1) s=scatter(petal,3,chance=erode(noise(3),0.1)*3)";
+    let flowers = bake(1, &format!("{flowers} pbr(albedo=s.id,height=s)"));
+    assert!(flowers.iter().any(|p| p.height == 0) && flowers.iter().any(|p| p.height > 9000));
+}
+#[test]
+fn scatter_errors_and_limits() {
+    let disc = "disc(0.3,0.1)";
+    for (field, message) in [
+        ("disc(0.6,0.1)", "radius must be above 0 and at most 0.5"),
+        ("box(0.5,2,0.1)", "height must be"),
+        ("polygon(2,0.4,0.1)", "integer in 3..32"),
+        ("leaf(0.4,0)", "bevel must be above 0"),
+        ("leaf(0.4,0.1).id", "scatter .mask"),
+        ("grid(2,2).mask", "scatter .mask"),
+        ("scatter(DISC)", "expected ','"),
+        ("scatter(\"#ffffff\",4)", "scalar"),
+        ("scatter(DISC,0)", "integer in 1..256"),
+        ("scatter(DISC,4,2)", "name=value"),
+        ("scatter(DISC,4,scale=2)", "use size, turn, value"),
+        (
+            "scatter(DISC,4,size=1,size=2)",
+            "duplicate scatter option 'size'",
+        ),
+        ("scatter(DISC,4,size=2..1)", "low..high within 0.05..4"),
+        ("scatter(DISC,4,size=noise(3))", "constant"),
+        ("scatter(DISC,4,turn=0..400)", "-360..360"),
+        (
+            "scatter(DISC,4,jitter=0..1)",
+            "jitter takes a constant within 0..1",
+        ),
+        ("scatter(DISC,4,chance=\"#ffffff\")", "scalar"),
+        ("scatter(DISC,4,layers=17)", "integer in 1..16"),
+        ("scatter(DISC,4,size=4,layers=5)", "at most 64"),
+    ] {
+        let field = field.replace("DISC", disc);
+        let error = compile(&format!("pbr(\n\nalbedo={field})")).err().unwrap();
+        assert!(error.contains(message), "{field}: {error}");
+        assert!(error.starts_with("line 3: "), "{error}");
+    }
+    let many = |count: usize, options: &str| {
+        let calls = (0..count).map(|i| format!("+\nscatter({disc},{options},seed={i})"));
+        compile(&format!("pbr(albedo=0{})", calls.collect::<String>()))
+    };
+    assert!(many(16, "9").is_ok());
+    let error = many(17, "9").err().unwrap();
+    assert!(
+        error.starts_with("line 18: ") && error.contains("16 scatter"),
+        "{error}"
+    );
+    // The largest calls are refused together, before the first one is drawn.
+    let greedy = many(4, "256,size=2,layers=16").unwrap();
+    let error = bake(&greedy, 16).err().unwrap();
+    assert!(
+        error.starts_with("line 4: ") && error.contains("512 MiB"),
+        "{error}"
+    );
+}
 #[test]
 fn at_reads_a_field_at_given_coordinates() {
     let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.0001, "{what}: {a} {b}");
@@ -470,8 +750,8 @@ fn coordinate_and_math_errors() {
         ("grid(0,4)", "integer in 1..512"),
         ("grid(4,4,0.5,0.3)", "gap + 2*bevel"),
         ("grid(4,4,0.1)", "argument count"),
-        ("noise(4).x", "bricks, grid and voronoi"),
-        ("grid(4,4).distance", "bricks, grid and voronoi"),
+        ("noise(4).x", "bricks, grid, voronoi and scatter"),
+        ("grid(4,4).distance", "bricks, grid, voronoi and scatter"),
         ("at(noise(4),\"#ffffff\",0)", "scalar"),
         ("at(erode(noise(4),0.1),0,0)", "their input"),
         ("atan2(\"#ffffff\",1)", "scalar"),
@@ -538,7 +818,7 @@ fn move_ramp_and_tint_errors() {
 fn reference_programs_render() {
     let reference = include_str!("../../docs/language.md").replace('\r', "");
     let programs: Vec<_> = reference.split("```text\n").skip(1).collect();
-    assert_eq!(programs.len(), 2);
+    assert_eq!(programs.len(), 3);
     for block in programs {
         let src = block.split("```").next().unwrap();
         bake(&compile(src).unwrap_or_else(|e| panic!("{e}\n{src}")), 32).unwrap();

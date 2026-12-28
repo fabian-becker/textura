@@ -1,0 +1,269 @@
+//! Stamps scattered over the tile: the stamp as a small image, a table of pieces, and bins
+//! that list the pieces over each part of the tile, topmost first.
+use super::patterns::{Unit, hash, mix};
+use crate::lang::Scatter;
+use std::f32::consts::SQRT_2;
+
+/// The stamp at falling resolutions. Each texel holds value times coverage and coverage, so
+/// that both can be averaged and interpolated.
+pub(super) struct Sprite {
+    levels: Vec<(usize, Vec<[f32; 2]>)>,
+    /// Left, right, top and bottom of what is covered, measured from the center.
+    bounds: [f32; 4],
+}
+impl Sprite {
+    /// Resolution at which to draw a stamp for a map of `size` pixels: at least twice as
+    /// fine as the largest piece, for smooth outlines. A power of two halves evenly.
+    pub fn resolution(scatter: &Scatter, size: usize) -> usize {
+        let pixels = scatter.size.1 / scatter.n as f32 * size as f32;
+        let most = (size.next_power_of_two() * 2).clamp(32, 4096);
+        (pixels.ceil() as usize * 2)
+            .next_power_of_two()
+            .clamp(32, most)
+    }
+    /// From `size`² samples. A stamp is empty where its field is zero or negative.
+    pub fn new(samples: &[f32], size: usize) -> Self {
+        let mut bounds = [0.5, -0.5, 0.5, -0.5f32];
+        let mut finer: Vec<[f32; 2]> = Vec::with_capacity(samples.len());
+        for (i, &value) in samples.iter().enumerate() {
+            if value <= 0.0 {
+                finer.push([0.0; 2]);
+                continue;
+            }
+            finer.push([value, 1.0]);
+            // One texel of margin for interpolation at the outline.
+            let place = |k: usize| (k as f32 + 0.5) / size as f32 - 0.5;
+            let (x, y, margin) = (place(i % size), place(i / size), 2.5 / size as f32);
+            bounds[0] = bounds[0].min(x - margin);
+            bounds[1] = bounds[1].max(x + margin);
+            bounds[2] = bounds[2].min(y - margin);
+            bounds[3] = bounds[3].max(y + margin);
+        }
+        let mut levels = Vec::new();
+        let mut side = size;
+        while side > 1 {
+            let half = side / 2;
+            let average = |i: usize| {
+                let (x, y) = (i % half * 2, i / half * 2);
+                let texel = |dx, dy| finer[(y + dy) * side + x + dx];
+                let four = [texel(0, 0), texel(1, 0), texel(0, 1), texel(1, 1)];
+                [0, 1].map(|k| four.iter().map(|t| t[k]).sum::<f32>() * 0.25)
+            };
+            finer = (0..half * half).map(average).collect();
+            levels.push((half, finer.clone()));
+            side = half;
+        }
+        Self {
+            levels,
+            bounds: bounds.map(|b| b.clamp(-0.5, 0.5)),
+        }
+    }
+    /// Value and coverage at a point of the stamp square.
+    fn at(&self, level: usize, x: f32, y: f32) -> (f32, f32) {
+        let (size, texels) = &self.levels[level];
+        let place = |t: f32| {
+            let t = ((t + 0.5) * *size as f32 - 0.5).clamp(0.0, (*size - 1) as f32);
+            (t as usize, (t as usize + 1).min(size - 1), t.fract())
+        };
+        let ((x0, x1, s), (y0, y1, t)) = (place(x), place(y));
+        let row = |y: usize, k| mix(texels[y * size + x0][k], texels[y * size + x1][k], s);
+        let [sum, cover] = [0, 1].map(|k| mix(row(y0, k), row(y1, k), t));
+        (if cover > 0.0 { sum / cover } else { 0.0 }, cover)
+    }
+}
+
+struct Piece {
+    /// Rotation divided by the size: turns an offset into stamp coordinates.
+    cos: f32,
+    sin: f32,
+    value: f32,
+    /// Height in the pile, 0..1.
+    order: f32,
+    id: f32,
+    level: usize,
+}
+/// A piece over a bin, with its center moved to the copy of the tile that reaches there.
+struct Entry {
+    piece: u32,
+    x: f32,
+    y: f32,
+}
+pub(super) struct Layout {
+    sprite: Sprite,
+    pieces: Vec<Piece>,
+    bins: usize,
+    /// Entries of bin `i` are `starts[i]..starts[i + 1]`.
+    starts: Vec<u32>,
+    entries: Vec<Entry>,
+    stack: f32,
+}
+
+impl Layout {
+    fn bins(n: i32) -> usize {
+        (n as usize * 2).clamp(16, 256)
+    }
+    /// The most memory that a scatter can take on a map of `size` pixels.
+    pub fn bytes(scatter: &Scatter, size: usize) -> usize {
+        // All levels together have a third more texels than the first.
+        let texels = (Sprite::resolution(scatter, size) / 2).pow(2) * 4 / 3;
+        let bins = Self::bins(scatter.n);
+        // A turned square is up to sqrt(2) as wide and can begin and end in the middle of a bin.
+        let width = SQRT_2 * scatter.size.1 / scatter.n as f32;
+        let across = (width * bins as f32) as usize + 2;
+        let piece = size_of::<Piece>() + across * across * size_of::<Entry>();
+        let pieces = (scatter.n * scatter.n * scatter.layers) as usize;
+        texels * size_of::<[f32; 2]>() + pieces * piece + bins * bins * size_of::<u32>()
+    }
+    /// `chance` gives the probability that a piece centered at a point is there.
+    pub fn new(
+        scatter: &Scatter,
+        sprite: Sprite,
+        size: usize,
+        seed: u32,
+        mut chance: impl FnMut(f32, f32) -> Result<f32, String>,
+    ) -> Result<Self, String> {
+        let n = scatter.n;
+        let seed = seed ^ scatter.seed.wrapping_mul(0x9e3779b9);
+        let mut placed = Vec::new();
+        for layer in 0..scatter.layers {
+            // Shift every other layer by half a cell, so that together they close gaps.
+            let shift = [(0.0, 0.0), (0.5, 0.5), (0.5, 0.0), (0.0, 0.5)][layer as usize % 4];
+            for cell in 0..n * n {
+                let (i, j) = (cell % n, cell / n);
+                let random = |k: u32| hash(i, j, seed ^ (0x5ca7_7e00 + (layer as u32 * 16 + k)));
+                let within = |(lo, hi): (f32, f32), k| mix(lo, hi, random(k));
+                let center = |cell: i32, shift: f32, k| {
+                    let jitter = scatter.jitter * (random(k) - 0.5);
+                    ((cell as f32 + 0.5 + shift + jitter) / n as f32).rem_euclid(1.0)
+                };
+                let (x, y) = (center(i, shift.0, 0), center(j, shift.1, 1));
+                if random(2) >= chance(x, y)? {
+                    continue;
+                }
+                let scale = within(scatter.size, 3);
+                let width = scale / n as f32;
+                let (sin, cos) = within(scatter.turn, 4).to_radians().sin_cos();
+                let texels = sprite.levels[0].0 as f32 / (width * size as f32);
+                let level = texels.log2().max(0.0) as usize;
+                let piece = Piece {
+                    cos: cos / width,
+                    sin: sin / width,
+                    // A smaller piece is also flatter, so all have the same slopes.
+                    value: within(scatter.value, 5) * scale / scatter.size.1,
+                    order: (layer as f32 + random(6)) / scatter.layers as f32,
+                    id: random(7),
+                    level: level.min(sprite.levels.len() - 1),
+                };
+                placed.push((piece, x, y, width));
+            }
+        }
+        // The topmost piece first, here and therefore in every bin. The sort is stable, so
+        // equal pieces stay in the order of their cells.
+        placed.sort_by(|a, b| b.0.order.total_cmp(&a.0.order));
+
+        let bins = Self::bins(n);
+        let [left, right, top, bottom] = sprite.bounds;
+        // Bins under the bounding box of each turned piece, in unwrapped numbers.
+        let boxes: Vec<_> = placed
+            .iter()
+            .map(|(p, x, y, width)| {
+                let (cos, sin) = (p.cos * width * width, p.sin * width * width);
+                let corners = [(left, top), (right, top), (left, bottom), (right, bottom)];
+                let xs = corners.map(|(a, b)| x + a * cos - b * sin);
+                let ys = corners.map(|(a, b)| y + a * sin + b * cos);
+                let range = |v: [f32; 4]| {
+                    let low = v.iter().copied().fold(f32::INFINITY, f32::min);
+                    let high = v.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+                    let bin = |v: f32| (v * bins as f32).floor() as i32;
+                    (bin(low), bin(high))
+                };
+                (range(xs), range(ys))
+            })
+            .collect();
+        let count = bins as i32;
+        let each = |visit: &mut dyn FnMut(usize, usize, i32, i32)| {
+            for (k, ((x0, x1), (y0, y1))) in boxes.iter().enumerate() {
+                for by in *y0..=*y1 {
+                    for bx in *x0..=*x1 {
+                        let bin = by.rem_euclid(count) * count + bx.rem_euclid(count);
+                        visit(k, bin as usize, bx.div_euclid(count), by.div_euclid(count));
+                    }
+                }
+            }
+        };
+        let mut starts = vec![0u32; bins * bins + 1];
+        each(&mut |_, bin, _, _| starts[bin + 1] += 1);
+        for bin in 0..bins * bins {
+            starts[bin + 1] += starts[bin];
+        }
+        let mut next = starts.clone();
+        let mut entries: Vec<Entry> = (0..starts[bins * bins])
+            .map(|_| Entry {
+                piece: 0,
+                x: 0.0,
+                y: 0.0,
+            })
+            .collect();
+        each(&mut |piece, bin, tx, ty| {
+            entries[next[bin] as usize] = Entry {
+                piece: piece as u32,
+                x: placed[piece].1 - tx as f32,
+                y: placed[piece].2 - ty as f32,
+            };
+            next[bin] += 1;
+        });
+        Ok(Self {
+            sprite,
+            pieces: placed.into_iter().map(|(piece, ..)| piece).collect(),
+            bins,
+            starts,
+            entries,
+            stack: scatter.stack,
+        })
+    }
+
+    /// Relief at a point of the tile, and the topmost piece there with its coverage.
+    pub fn at(&self, u: f32, v: f32) -> (f32, Unit) {
+        let bin = |t: f32| ((t * self.bins as f32) as usize).min(self.bins - 1);
+        let bin = bin(v) * self.bins + bin(u);
+        let range = self.starts[bin] as usize..self.starts[bin + 1] as usize;
+        let (mut relief, mut open) = (0.0f32, 1.0);
+        // The piece that shows here, and how strong its claim is.
+        let (mut top, mut best) = ([0.0; 3], 0.0);
+        for entry in &self.entries[range] {
+            let piece = &self.pieces[entry.piece as usize];
+            let (dx, dy) = (u - entry.x, v - entry.y);
+            let x = dx * piece.cos + dy * piece.sin;
+            let y = dy * piece.cos - dx * piece.sin;
+            let inside = -0.5..0.5;
+            if !inside.contains(&x) || !inside.contains(&y) {
+                continue;
+            }
+            let (value, cover) = self.sprite.at(piece.level, x, y);
+            if cover <= 0.0 {
+                continue;
+            }
+            let value = value * piece.value;
+            let claim = if self.stack > 0.0 {
+                // Flat pieces on a pile: what is above hides what is below.
+                let height = mix(value, piece.order, self.stack);
+                let claim = open * cover;
+                relief += claim * height;
+                claim
+            } else {
+                // Solid lumps: the highest point wins.
+                relief = relief.max(cover * value);
+                cover * (value + 1e-6)
+            };
+            if claim > best {
+                best = claim;
+                top = [piece.id, x, y];
+            }
+            open *= 1.0 - cover;
+            if self.stack > 0.0 && open < 0.004 {
+                break;
+            }
+        }
+        (relief, [top[0], top[1], top[2], 1.0 - open])
+    }
+}

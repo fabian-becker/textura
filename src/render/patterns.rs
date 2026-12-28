@@ -1,7 +1,9 @@
 //! Seamless UV-space kernels shared by the graph sampler and neighborhood filters.
+use crate::lang::Shape;
+use std::f32::consts::TAU;
 
-/// Random id, x, y and distance: what a pattern knows about the brick, tile or cell at a
-/// point. Indexed by `lang::Part`. Positions are measured from the center.
+/// What a pattern knows about the brick, tile, cell or piece at a point: a random id, the
+/// position measured from the center, and one more number. Indexed by `lang::Part`.
 pub(super) type Unit = [f32; 4];
 
 pub(super) fn hash(x: i32, y: i32, seed: u32) -> f32 {
@@ -109,4 +111,39 @@ pub(super) fn scratches(u: f32, v: f32, n: i32, width: f32, angle: f32, seed: u3
         }
     }
     mask
+}
+
+/// A single shape in the middle of the tile: 0 outside, rising to 1 across the bevel.
+pub(super) fn shape(x: f32, y: f32, shape: Shape, bevel: f32) -> f32 {
+    // Distance from the outline inwards, negative outside.
+    let inside = match shape {
+        Shape::Disc(radius) => radius - x.hypot(y),
+        Shape::Box(width, height) => (width * 0.5 - x.abs()).min(height * 0.5 - y.abs()),
+        Shape::Polygon(sides, radius) => {
+            let half = 0.5 * TAU / sides as f32;
+            // Angle from the middle of the nearest side; one corner points up.
+            let turn = x.atan2(-y).rem_euclid(2.0 * half) - half;
+            radius * half.cos() - x.hypot(y) * turn.cos()
+        }
+        Shape::Leaf(width) => {
+            // The blade runs from the tip at the top (t = 0) to its base (t = 1).
+            const TIP: f32 = -0.47;
+            const LENGTH: f32 = 0.80;
+            // Largest value of the outline below, so that `width` is the full width.
+            const WIDEST: f32 = 0.2538;
+            let t = (y - TIP) / LENGTH;
+            let blade = if t > 0.0 && t < 1.0 {
+                let half = width * 0.5 / WIDEST * t.powf(1.25) * (1.0 - t).powf(0.8);
+                let slope = half * (1.25 / t - 0.8 / (1.0 - t)) / LENGTH;
+                (half - x.abs()) / slope.hypot(1.0)
+            } else {
+                -1.0
+            };
+            // The stem is round and lower than the blade, however wide the bevel is.
+            const STEM: f32 = 0.013;
+            let stem = (STEM - x.abs()).min(0.485 - y).min(y);
+            return smooth(blade / bevel).max(0.4 * smooth(stem / STEM));
+        }
+    };
+    smooth(inside / bevel)
 }

@@ -32,6 +32,10 @@ pub enum Op {
     Threshold(Id, Id),
     Checker(i32, i32),
     Dots(i32, i32, f32, f32),
+    /// One shape in the middle of the tile, and its bevel.
+    Shape(Shape, f32),
+    /// Index into `Program::scatters`.
+    Scatter(usize),
     Cells(i32, Option<(Id, Id)>),
     /// One ramp segment: the segments before it, the next stop, x and both positions.
     Ramp(Id, Id, Id, f32, f32),
@@ -53,6 +57,8 @@ impl Op {
             | Op::Grid(..)
             | Op::Checker(..)
             | Op::Dots(..)
+            | Op::Shape(..)
+            | Op::Scatter(_)
             | Op::Cells(_, None)
             | Op::Rotate(..) => {}
             Op::Wave(_, _, a)
@@ -97,6 +103,8 @@ impl Op {
                 | Op::Wave(..)
                 | Op::Checker(..)
                 | Op::Dots(..)
+                | Op::Shape(..)
+                | Op::Scatter(_)
                 | Op::Cells(..)
                 | Op::Warp(..)
                 | Op::Rotate(..)
@@ -118,9 +126,39 @@ pub enum Part {
     Id,
     X,
     Y,
-    /// Only voronoi: distance to the site.
-    Distance,
+    /// Voronoi: distance to the site. Scatter: how much of this point is covered.
+    Extra,
 }
+
+#[derive(Clone, Copy)]
+pub enum Shape {
+    Disc(f32),
+    Box(f32, f32),
+    Polygon(i32, f32),
+    Leaf(f32),
+}
+
+/// Copies of a stamp on n×n jittered cells per layer. Neither field is an ordinary input:
+/// the stamp is drawn in its own square and the chance is read at the center of each piece.
+#[derive(Clone, Copy)]
+pub struct Scatter {
+    pub stamp: Id,
+    pub n: i32,
+    /// Ranges a random value is drawn from: width in cells, degrees and relief.
+    pub size: (f32, f32),
+    pub turn: (f32, f32),
+    pub value: (f32, f32),
+    pub jitter: f32,
+    pub chance: Id,
+    pub layers: i32,
+    /// Share of the relief that is the order in the pile; at 0 the highest point wins.
+    pub stack: f32,
+    pub seed: u32,
+}
+/// Scatter calls per program. Each draws its own stamp and table of pieces.
+const MAX_SCATTERS: usize = 16;
+/// How many pieces may lie over a point on average, counting empty parts of the stamps.
+const MAX_COVER: f32 = 64.0;
 
 /// The functions below define what would otherwise be NaN or infinite, so that a program
 /// never has to guard them.
@@ -185,6 +223,7 @@ pub struct Program {
     pub uvs: Vec<Option<Id>>,
     /// Source line of each node, for errors that only show up while rendering.
     pub lines: Vec<usize>,
+    pub scatters: Vec<Scatter>,
     pub seed: u32,
     pub albedo: Id,
     pub height: Id,
@@ -233,6 +272,19 @@ struct Parser<'a> {
     uvs: Vec<Option<Id>>,
     lines: Vec<usize>,
     colors: Vec<bool>,
+    scatters: Vec<Scatter>,
+}
+
+/// Length of the number at the start of `s`. The dots of a range are not part of it.
+fn number(s: &str) -> usize {
+    let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let whole = digits(s);
+    let rest = &s[whole..];
+    if rest.starts_with('.') && !rest.starts_with("..") {
+        whole + 1 + digits(&rest[1..])
+    } else {
+        whole
+    }
 }
 
 pub fn compile(src: &str) -> Result<Program> {
@@ -244,10 +296,9 @@ pub fn compile(src: &str) -> Result<Program> {
         let mut s = line.split("//").next().unwrap().trim();
         while !s.is_empty() {
             let k = match s.as_bytes()[0] {
-                b'0'..=b'9' => s
-                    .bytes()
-                    .take_while(|b| b.is_ascii_digit() || *b == b'.')
-                    .count(),
+                b'0'..=b'9' => number(s),
+                // Ranges such as 0.5..2
+                b'.' if s.starts_with("..") => 2,
                 b'a'..=b'z' | b'A'..=b'Z' | b'_' => s
                     .bytes()
                     .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
@@ -274,6 +325,7 @@ pub fn compile(src: &str) -> Result<Program> {
         uvs: vec![],
         lines: vec![],
         colors: vec![],
+        scatters: vec![],
     };
     p.program()
         .map_err(|msg| format!("line {}: {msg}", p.line()))
@@ -427,6 +479,17 @@ impl<'a> Parser<'a> {
         }
         Ok((gap, bevel))
     }
+    fn within(&self, name: &str, value: Id, most: f32) -> Result<f32> {
+        let n = self.constant(value)?;
+        if n > 0.0 && n <= most {
+            Ok(n)
+        } else {
+            Err(format!("{name} must be above 0 and at most {most}"))
+        }
+    }
+    fn shape(&self, shape: Shape, bevel: Id) -> Result<Op> {
+        Ok(Op::Shape(shape, self.within("bevel", bevel, 1.0)?))
+    }
     fn radius(&self, value: Id) -> Result<f32> {
         let r = self.constant(value)?;
         if r > 0.0 && r <= 0.25 {
@@ -492,6 +555,7 @@ impl<'a> Parser<'a> {
             nodes: std::mem::take(&mut self.nodes),
             uvs: std::mem::take(&mut self.uvs),
             lines: std::mem::take(&mut self.lines),
+            scatters: std::mem::take(&mut self.scatters),
             seed,
             albedo,
             height,
@@ -758,6 +822,8 @@ impl<'a> Parser<'a> {
                 .filter(|x| x.is_finite())
                 .ok_or("invalid number")?;
             self.push(Op::Number(n))?
+        } else if t == "scatter" && self.eat("(") {
+            self.scatter(depth)?
         } else if self.eat("(") {
             let mut args = vec![];
             if !self.eat(")") {
@@ -789,14 +855,19 @@ impl<'a> Parser<'a> {
         };
         if self.eat(".") {
             let field = self.take()?;
+            let units = matches!(
+                self.nodes[left],
+                Op::Bricks(..) | Op::Grid(..) | Op::Cells(..) | Op::Scatter(_)
+            );
             let part = match (self.nodes[left], field) {
-                (Op::Bricks(..) | Op::Grid(..) | Op::Cells(..), "id") => Part::Id,
-                (Op::Bricks(..) | Op::Grid(..) | Op::Cells(..), "x") => Part::X,
-                (Op::Bricks(..) | Op::Grid(..) | Op::Cells(..), "y") => Part::Y,
-                (Op::Cells(..), "distance") => Part::Distance,
+                (_, "id") if units => Part::Id,
+                (_, "x") if units => Part::X,
+                (_, "y") if units => Part::Y,
+                (Op::Cells(..), "distance") | (Op::Scatter(_), "mask") => Part::Extra,
                 _ => {
                     return Err(format!(
-                        "no '.{field}' here: bricks, grid and voronoi have .id, .x and .y, voronoi also .distance"
+                        "no '.{field}' here: bricks, grid, voronoi and scatter have .id, .x and .y; \
+                         voronoi also has .distance, scatter .mask"
                     ));
                 }
             };
@@ -819,6 +890,88 @@ impl<'a> Parser<'a> {
             left = self.push(Op::Binary(op, left, right))?;
         }
         Ok(left)
+    }
+    /// The rest of `scatter(`: a stamp, a count and named options.
+    fn scatter(&mut self, depth: u8) -> Result<Id> {
+        let stamp = self.expr(0, depth + 1)?;
+        self.scalar(stamp)?;
+        self.expect(",")?;
+        let n = self.expr(0, depth + 1)?;
+        let mut s = Scatter {
+            stamp,
+            n: self.integer(n, 1, 256)?,
+            size: (1.0, 1.0),
+            turn: (0.0, 360.0),
+            value: (1.0, 1.0),
+            jitter: 1.0,
+            chance: self.push(Op::Number(1.0))?,
+            layers: 1,
+            stack: 0.5,
+            seed: 0,
+        };
+        let mut seen = Vec::new();
+        while self.another()? {
+            let name = self.take()?;
+            if seen.contains(&name) {
+                return Err(format!("duplicate scatter option '{name}'"));
+            }
+            seen.push(name);
+            if !self.eat("=") {
+                return Err("scatter takes a stamp, a count and then name=value options".into());
+            }
+            let value = self.expr(0, depth + 1)?;
+            let mut single = |lo: f32, hi: f32| self.range(name, value, lo, hi, false);
+            match name {
+                "size" => s.size = self.range(name, value, 0.05, 4.0, true)?,
+                "turn" => s.turn = self.range(name, value, -360.0, 360.0, true)?,
+                "value" => s.value = self.range(name, value, 0.0, 1.0, true)?,
+                "jitter" => s.jitter = single(0.0, 1.0)?.0,
+                "stack" => s.stack = single(0.0, 1.0)?.0,
+                "chance" => s.chance = self.scalar(value)?,
+                "layers" => s.layers = self.integer(value, 1, 16)?,
+                "seed" => s.seed = self.integer(value, 0, 9999)? as u32,
+                _ => {
+                    return Err(format!(
+                        "unknown scatter option '{name}': use size, turn, value, jitter, chance, \
+                         layers, stack or seed"
+                    ));
+                }
+            }
+        }
+        let cover = s.layers as f32 * s.size.1 * s.size.1;
+        if cover > MAX_COVER {
+            return Err(format!(
+                "this scatter piles up {cover} pieces per point; keep layers * size * size \
+                 at most {MAX_COVER}"
+            ));
+        }
+        if self.scatters.len() >= MAX_SCATTERS {
+            return Err(format!("limit of {MAX_SCATTERS} scatter calls exceeded"));
+        }
+        self.scatters.push(s);
+        self.push(Op::Scatter(self.scatters.len() - 1))
+    }
+    /// The option value `first`, or the range `first..second`, within `lo..hi`.
+    fn range(
+        &mut self,
+        name: &str,
+        first: Id,
+        lo: f32,
+        hi: f32,
+        allowed: bool,
+    ) -> Result<(f32, f32)> {
+        let a = self.constant(first)?;
+        let b = if self.eat("..") {
+            let second = self.expr(0, 0)?;
+            self.constant(second)?
+        } else {
+            a
+        };
+        if a < lo || b > hi || a > b || (a != b && !allowed) {
+            let range = if allowed { " or low..high" } else { "" };
+            return Err(format!("{name} takes a constant{range} within {lo}..{hi}"));
+        }
+        Ok((a, b))
     }
     // Piecewise linear through (position, value) stops, flat outside them.
     fn ramp(&mut self, x: Id, stops: &[Id]) -> Result<Id> {
@@ -946,6 +1099,19 @@ impl<'a> Parser<'a> {
                 }
                 Op::Dots(self.integer(x, 1, 4096)?, self.integer(y, 1, 4096)?, r, f)
             }
+            ("disc", &[r, b]) => self.shape(Shape::Disc(self.within("radius", r, 0.5)?), b)?,
+            ("box", &[w, h, b]) => {
+                let sides = (
+                    self.within("width", w, 1.0)?,
+                    self.within("height", h, 1.0)?,
+                );
+                self.shape(Shape::Box(sides.0, sides.1), b)?
+            }
+            ("polygon", &[n, r, b]) => {
+                let radius = self.within("radius", r, 0.5)?;
+                self.shape(Shape::Polygon(self.integer(n, 3, 32)?, radius), b)?
+            }
+            ("leaf", &[w, b]) => self.shape(Shape::Leaf(self.within("width", w, 1.0)?), b)?,
             ("voronoi", &[s]) => Op::Cells(self.integer(s, 1, 4096)?, None),
             ("voronoi", &[s, x, y]) => Op::Cells(
                 self.integer(s, 1, 4096)?,

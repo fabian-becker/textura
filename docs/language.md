@@ -48,6 +48,21 @@ pbr(albedo=mix(mix(face, "#cf9a78", wear * 0.6), "#2b2622", dirt), height=h,
   bake the full color.
 - Always pass ao and a varying roughness, and connect those maps in the engine.
 
+## Recipe: scatter shapes
+
+```text
+seed = 3
+s = scatter(leaf(0.5, 0.1), 7, size=1..1.6, layers=3)
+rib = 1 - smoothstep(0.004, 0.02, abs(s.x))             // details follow each leaf
+spots = at(fbm(5, 4), s.x + s.id * 7, s.y)
+soil = fbm(30, 5)
+ground = surface(albedo=soil * "#6a5238", height=soil * 0.15, roughness=0.9)
+leaves = surface(albedo=ramp(s.id, 0, "#5a3018", 0.5, "#a8652a", 1, "#c9a145")
+    * (0.45 + spots) + rib * 0.1, height=0.2 + s * 0.6, roughness=0.5 + spots * 0.3)
+floor = layer(ground, leaves, s.mask)
+pbr(floor, ao=occlusion(floor.height, 0.02, 0.08), strength=0.03)
+```
+
 ## Reference
 
 Limits: source up to 64 KiB, 1024 graph nodes including constants and defaults.
@@ -102,6 +117,18 @@ at export.
   flower = smoothstep(0, 0.02, 0.3 + 0.1*cos(a*6) - r)
 - at(field, x, y): the field at that point, counted from the tile center in tile widths.
   at(fbm(6,4), p.x*0.5 + p.id*9, p.y*0.5) gives every unit its own grain along its own axes.
+- scatter(stamp, n, options): copies of a stamp on n×n random places (1..256). A stamp is any
+  scalar field, seen on one whole tile: draw it around the center with grid(1,1).x and .y, 0
+  or less where it is empty. Or take a shape, 1 inside and falling to 0 over the bevel:
+  disc(radius, bevel), box(width, height, bevel), polygon(sides, radius, bevel) or
+  leaf(width, bevel), tip up. Options, where a..b draws a random value for each piece:
+  size=1 (cells, 0.05..4), turn=0..360 (degrees clockwise), value=1 (height, 0..1), jitter=1
+  (0: in the middle of its cell), chance=1 (share of the pieces; a field makes clusters),
+  layers=1 (1..16; 3 or more cover the ground), seed=0 (other places than another call),
+  stack=0.5 (share of the height that is the order in the pile, for flat pieces lying on each
+  other; at 0 the highest point wins, for stones). layers*size*size <= 64, at most 16 calls.
+  s is the height, 0 between the pieces. s.mask is the coverage; s.id, s.x and s.y belong to
+  the piece on top, in stamp coordinates.
 - pow(x,y), sqrt(x), floor(x), fract(x), mod(x,y), sin(x), cos(x), atan2(y,x), pi. Angles are
   radians. A negative x counts as 0 in pow and sqrt; mod(x,0) and pow(0,-1) are 0.
 - checker(evenColumns, evenRows), dots(columns, rows, radius, feather):

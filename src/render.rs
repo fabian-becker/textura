@@ -1,9 +1,13 @@
 mod filters;
 mod patterns;
+mod scatter;
 
 use crate::lang::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use filters::Field;
-use patterns::{Unit, bricks, cells, grid, mix, noise, rectangular_noise, scratches, smooth};
+use patterns::{
+    Unit, bricks, cells, grid, mix, noise, rectangular_noise, scratches, shape, smooth,
+};
+use scatter::{Layout, Sprite};
 use std::{f32::consts::TAU, thread};
 
 /// A node to evaluate for each pixel, or to look up in its raster.
@@ -26,10 +30,26 @@ impl State {
     }
 }
 
+/// What the pixels look up instead of computing it: rasterized filter inputs by node, and
+/// the pieces of each scatter call. Filled in graph order.
+struct Ready {
+    fields: Vec<Option<Field>>,
+    layouts: Vec<Option<Layout>>,
+}
+impl Ready {
+    fn new(program: &Program) -> Self {
+        Self {
+            fields: program.nodes.iter().map(|_| None).collect(),
+            layouts: program.scatters.iter().map(|_| None).collect(),
+        }
+    }
+}
+
 impl Program {
     // Trace backwards from just the requested channels. A previously rasterized
     // input becomes a leaf; unrelated generators are skipped on filter passes.
-    fn plan(&self, roots: &[usize], fields: &[Option<Field>]) -> Vec<Step> {
+    fn plan(&self, roots: &[usize], ready: &Ready) -> Vec<Step> {
+        let fields = &ready.fields;
         let mut needed = vec![false; self.nodes.len()];
         // A raster holds values only: a node whose unit is asked for has to run again.
         let mut whole = needed.clone();
@@ -46,8 +66,13 @@ impl Program {
             if cached {
                 continue;
             }
-            if let Op::Unit(pattern, _) = node {
-                whole[pattern] = true
+            match node {
+                Op::Unit(pattern, _) => whole[pattern] = true,
+                // Needed to place the pieces, not to draw them.
+                Op::Scatter(k) if ready.layouts[k].is_none() => {
+                    needed[self.scatters[k].chance] = true
+                }
+                _ => {}
             }
             let is_filter = matches!(node, Op::Filter(..));
             node.each_input(|&mut a| {
@@ -68,9 +93,10 @@ impl Program {
         (u, v): (f32, f32),
         index: usize,
         steps: &[Step],
-        fields: &[Option<Field>],
+        ready: &Ready,
         State { values, units }: &mut State,
     ) -> Result<(), String> {
+        let fields = &ready.fields;
         let wrap = |x: f32| x.rem_euclid(1.0);
         let (u, v) = (wrap(u), wrap(v));
         for &Step { node: i, cached } in steps {
@@ -141,6 +167,8 @@ impl Program {
                     let dy = (v * y as f32).fract() - 0.5;
                     [smooth((r - (dx * dx + dy * dy).sqrt()) / f); 3]
                 }
+                Op::Shape(kind, bevel) => [shape(u - 0.5, v - 0.5, kind, bevel); 3],
+                Op::Scatter(k) => pattern(ready.layouts[k].as_ref().unwrap().at(u, v)),
                 Op::Cells(n, warp) => {
                     let (dx, dy) = warp
                         .map(|(a, b)| (values[a][0], values[b][0]))
@@ -226,11 +254,11 @@ impl Maps {
 fn raster<T: Default + Clone + Send>(
     program: &Program,
     size: usize,
-    fields: &[Option<Field>],
+    ready: &Ready,
     roots: &[usize],
     collect: impl Fn(&[Rgb]) -> T + Sync,
 ) -> Result<Vec<T>, String> {
-    let steps = program.plan(roots, fields);
+    let steps = program.plan(roots, ready);
     let steps = steps.as_slice();
     let collect = &collect;
     let mut pixels = vec![T::default(); size * size];
@@ -246,7 +274,7 @@ fn raster<T: Default + Clone + Send>(
                 for (offset, pixel) in block.iter_mut().enumerate() {
                     let i = part * chunk + offset;
                     let uv = |x: usize| (x as f32 + 0.5) / size as f32;
-                    program.sample((uv(i % size), uv(i / size)), i, steps, fields, &mut state)?;
+                    program.sample((uv(i % size), uv(i / size)), i, steps, ready, &mut state)?;
                     *pixel = collect(&state.values);
                 }
                 Ok(())
@@ -260,14 +288,108 @@ fn raster<T: Default + Clone + Send>(
     Ok(pixels)
 }
 
-/// Distinct neighborhood fields a single filter pass may read, and the memory they may
-/// occupy at the requested resolution.
+/// Distinct neighborhood fields a program may filter, and the memory that these and all
+/// scattered pieces may occupy at the requested resolution. Nothing is ever returned to the
+/// budget, so it also bounds the work for stamps that contain other scatters.
 const MAX_FILTER_INPUTS: usize = 16;
-const MAX_FILTER_BYTES: usize = 512 * 1024 * 1024;
+const MAX_RASTER_BYTES: usize = 512 * 1024 * 1024;
+
+#[derive(Default)]
+struct Budget {
+    inputs: usize,
+    bytes: usize,
+}
+impl Budget {
+    fn spend(&mut self, line: usize, inputs: usize, bytes: usize) -> Result<(), String> {
+        self.inputs += inputs;
+        self.bytes += bytes;
+        if self.inputs > MAX_FILTER_INPUTS || self.bytes > MAX_RASTER_BYTES {
+            return Err(format!(
+                "line {line}: filter inputs and scattered pieces exceed {MAX_FILTER_INPUTS} fields or {} MiB; use fewer of them or lower the resolution",
+                MAX_RASTER_BYTES / (1024 * 1024)
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Rasterize each unique neighborhood input and lay out each scatter once, in graph order,
+/// so that filters and scatters can be chained. Ordinary graphs need neither.
+fn prepare(
+    program: &Program,
+    size: usize,
+    roots: &[usize],
+    budget: &mut Budget,
+) -> Result<Ready, String> {
+    let mut ready = Ready::new(program);
+    let steps = program.plan(roots, &ready);
+    // Refuse what is too large before spending time on the first raster.
+    let mut inputs = std::collections::BTreeMap::new();
+    let mut calls = std::collections::BTreeSet::new();
+    for step in &steps {
+        let line = program.lines[step.node];
+        match program.nodes[step.node] {
+            Op::Filter(src, filter) => {
+                inputs.entry(src).or_insert(line);
+                if let Filter::SlopeBlur(guide, _) = filter {
+                    inputs.entry(guide).or_insert(line);
+                }
+            }
+            Op::Scatter(k) if calls.insert(k) => {
+                budget.spend(line, 0, Layout::bytes(&program.scatters[k], size))?;
+            }
+            _ => {}
+        }
+    }
+    for line in inputs.values() {
+        budget.spend(*line, 1, size * size * size_of::<f32>())?;
+    }
+    for Step { node, .. } in steps {
+        if let Op::Scatter(k) = program.nodes[node]
+            && ready.layouts[k].is_none()
+        {
+            ready.layouts[k] = Some(lay_out(program, k, size, &ready, budget)?);
+        }
+        // A raster may read those of lower nodes, so take them in order as well.
+        if inputs.contains_key(&node) {
+            let data = raster(program, size, &ready, &[node], |values| values[node][0])?;
+            ready.fields[node] = Some(Field { size, data });
+        }
+    }
+    Ok(ready)
+}
+
+/// Draw the stamp in its own square and place the pieces of scatter call `k`.
+fn lay_out(
+    program: &Program,
+    k: usize,
+    size: usize,
+    ready: &Ready,
+    budget: &mut Budget,
+) -> Result<Layout, String> {
+    let scatter = &program.scatters[k];
+    let fine = Sprite::resolution(scatter, size);
+    let stamp = prepare(program, fine, &[scatter.stamp], budget)?;
+    let samples = raster(program, fine, &stamp, &[scatter.stamp], |values| {
+        values[scatter.stamp][0]
+    })?;
+    let steps = program.plan(&[scatter.chance], ready);
+    let mut state = State::new(program);
+    let pixel = |t: f32| ((t * size as f32) as usize).min(size - 1);
+    Layout::new(
+        scatter,
+        Sprite::new(&samples, fine),
+        size,
+        program.seed,
+        |x, y| {
+            let index = pixel(y) * size + pixel(x);
+            program.sample((x, y), index, &steps, ready, &mut state)?;
+            Ok(state.values[scatter.chance][0])
+        },
+    )
+}
 
 pub fn bake(program: &Program, size: usize) -> Result<Maps, String> {
-    // Rasterize each unique neighborhood input once, in graph order, so filters
-    // can be chained. Ordinary graphs still need just the final pixel pass.
     let mut roots = vec![
         program.albedo,
         program.height,
@@ -277,27 +399,8 @@ pub fn bake(program: &Program, size: usize) -> Result<Maps, String> {
     roots.extend(program.ao);
     roots.extend(program.emission.map(|(color, _)| color));
     roots.extend(program.opacity.map(|(mask, _)| mask));
-    let mut fields: Vec<Option<Field>> = (0..program.nodes.len()).map(|_| None).collect();
-    let mut inputs = std::collections::BTreeSet::new();
-    for step in program.plan(&roots, &fields) {
-        if let Op::Filter(src, f) = program.nodes[step.node] {
-            inputs.insert(src);
-            if let Filter::SlopeBlur(guide, _) = f {
-                inputs.insert(guide);
-            }
-        }
-    }
-    if inputs.len() > MAX_FILTER_INPUTS || inputs.len() * size * size * 4 > MAX_FILTER_BYTES {
-        return Err(format!(
-            "filter inputs exceed {MAX_FILTER_INPUTS} fields or {} MiB; simplify the graph or lower the resolution",
-            MAX_FILTER_BYTES / (1024 * 1024)
-        ));
-    }
-    for src in inputs {
-        let data = raster(program, size, &fields, &[src], |values| values[src][0])?;
-        fields[src] = Some(Field { size, data });
-    }
-    let pixels = raster(program, size, &fields, &roots, |values| {
+    let ready = prepare(program, size, &roots, &mut Budget::default())?;
+    let pixels = raster(program, size, &ready, &roots, |values| {
         program.pixel(values)
     })?;
     Ok(Maps {
