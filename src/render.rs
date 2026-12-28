@@ -388,7 +388,7 @@ impl Budget {
     ) -> Result<(), String> {
         self.effort += points as f64 * effort;
         if self.effort > (MAX_EFFORT * self.pixels.max(FEWEST_PIXELS)) as f64 {
-            let message = "this takes too long to draw. Every stamp, chance and filter input evaluates all that it is made of once more: make them of fewer nodes, or use fewer or smaller pieces";
+            let message = "this takes too long to draw. Every stamp, chance, filter input and moved image evaluates all that it is made of once more: make them of fewer nodes, or use fewer or smaller pieces";
             return Err(program.error(node, message));
         }
         Ok(())

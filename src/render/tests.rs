@@ -977,14 +977,17 @@ fn what_takes_too_long_is_refused_at_once() {
     let inputs = (0..15).map(|i| format!("+erode(slow*{i},r)"));
     let most = slow(210) + "pbr(albedo=slow" + &inputs.collect::<String>() + ")";
     assert_eq!(rehearse(&most), Ok(()));
-    // Not so if stamps with more pixels than the map repeat it, or the chances of many pieces.
+    // Not so if stamps with more pixels than the map repeat it, or the chances of many pieces, or
+    // many images that it moves: how far is measured for each.
+    let moved = "+warp(i,slow,r)".repeat(100);
     let nested = (1..8).map(|k| format!("s{k}=scatter(s{},1,size=4)\n", k - 1));
     let nested = nested.collect::<String>();
     for greedy in [
-        "\npbr(albedo=scatter(disc(0.4,0.1),256,size=0.05,layers=16,chance=slow))".to_string(),
-        format!("\ns0=scatter(slow,1,size=4)\n{nested} pbr(albedo=s7)"),
+        slow(20) + "\npbr(albedo=scatter(disc(0.4,0.1),256,size=0.05,layers=16,chance=slow))",
+        slow(20) + &format!("\ns0=scatter(slow,1,size=4)\n{nested} pbr(albedo=s7)"),
+        slow(200) + &format!("\ni=image(\"p.png\") pbr(albedo=i{moved})"),
     ] {
-        let p = compile(&(slow(20) + &greedy)).unwrap();
+        let p = lang::compile(&greedy, &picture(8)).unwrap();
         let error = bake(&p, 16).err().unwrap();
         assert!(
             error.starts_with("line 4: ") && error.contains("too long"),
