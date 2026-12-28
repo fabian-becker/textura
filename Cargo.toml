@@ -11,7 +11,7 @@ readme = "README.md"
 # README images and local release folders are not needed to build; the MCP server
 # embeds docs/icon-256.png and docs/language.md.
 exclude = [
-    "docs/brick.png", "docs/old_brick.png", "docs/foundry.png", "docs/slate.png", "docs/leaf_litter.png", "docs/icon.png", "docs/icon.svg",
+    "docs/brick.png", "docs/old_brick.png", "docs/foundry.png", "docs/slate.png", "docs/leaf_litter.png", "docs/trim.png", "docs/icon.png", "docs/icon.svg",
     "docs/logo*", "docs/gallery/", "docs/functions/", "bin/", "out/",
 ]
 

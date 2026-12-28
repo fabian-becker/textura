@@ -70,6 +70,7 @@ your own.
   <tr>
     <td align="center"><a href="examples/mossy_cobbles.tex"><img src="docs/gallery/mossy_cobbles.png" width="170" alt="Cobbles overgrown with moss" title="Cobbles overgrown with moss"></a><br><b>mossy_cobbles</b></td>
     <td align="center"><a href="examples/mosaic.tex"><img src="docs/gallery/mosaic.png" width="170" alt="Floor mosaic laid after a picture" title="Floor mosaic laid after a picture"></a><br><b>mosaic</b></td>
+    <td align="center"><a href="examples/trim.tex"><img src="docs/gallery/trim.png" width="170" alt="Trim sheet with panels, vents, lamps and a pipe" title="Trim sheet with panels, vents, lamps and a pipe"></a><br><b>trim</b></td>
   </tr>
 </table>
 
@@ -107,6 +108,7 @@ Iterate by editing `brick-v1/material.tex` and rerunning into a **new** director
 textura eval brick-v1/material.tex --size 2048 --out brick-final
 ```
 
+- `--size 1024x512` renders a map that is [not square](#maps-that-are-not-square).
 - The parent directory must exist. Textura refuses to reuse an output directory.
 - Read outputs only after exit code 0. A failed bake or write may leave an
   incomplete directory.
@@ -147,9 +149,9 @@ Omit `out` for a memory-only preview.
 
 | Tool | Arguments and behavior |
 |---|---|
-| `eval` | `code`, optional `size` (256), optional `out`. Only successful renders replace the active source. |
+| `eval` | `code`, optional `size` (256), optional `height` for maps that are not square, optional `out`. Only successful renders replace the active source. |
 | `inspect` | No arguments. Returns the active program and the [language reference](docs/language.md). |
-| `export` | `out`, optional `size` (2048). Re-bakes the active program and returns a preview. |
+| `export` | `out`, optional `size` (2048) and `height`. Re-bakes the active program and returns a preview. |
 | `tx` | `action`: `checkpoint`, `rollback`, `undo` (8 prior sources), or `reset`. Never modifies exported files. |
 
 Images and included files are read from the output root and nowhere else.
@@ -338,6 +340,20 @@ takes the mean color of the picture under it. A photo rarely tiles, so
 `image("photo.png", 0.2)` blends its edges, and `image("logo.png", 0)` keeps them for pictures
 on single tiles or scattered pieces. The rules for paths are those of `include`; an export
 contains copies of the images in `inputs/`.
+
+### Maps that are not square
+
+<img src="docs/trim.png" alt="Trim sheet contact sheet: strips with panels, hazard stripes, vents, lamps, a beam, a pipe and tread plate" width="636">
+
+```sh
+textura eval examples/trim.tex --size 1024x512 --out trim
+```
+
+Every program renders at any proportions up to 16:1. Counts, radii and offsets refer to the
+shorter side, and the longer one shows more of the same, so a brick keeps its shape and the
+edges still meet. For a trim sheet, a count of 0 makes a `grid` span the whole map: [`trim.tex`](examples/trim.tex)
+picks its strips by `grid(0, 0).y` and lines up rivets with `grid(12, 0)`. A map covers the UV
+range 0 to 1 once, so the UVs of a mesh need the same proportions.
 
 ### One mask, four channels
 

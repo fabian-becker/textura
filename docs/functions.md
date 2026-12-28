@@ -1,7 +1,7 @@
 # Textura function gallery
 
 Every building block, rendered by Textura as `pbr(albedo=…)` at 192 px with `seed = 7`.
-All fields tile seamlessly. Signatures, ranges and limits are in the
+All fields tile seamlessly, on maps of any proportions. Signatures, ranges and limits are in the
 [language reference](language.md); combine fields with `mix`, `min`, `max`, `abs`,
 `clamp` and `+ - * /`.
 
@@ -48,7 +48,7 @@ construction.
 <table>
   <tr>
     <td width="33%" valign="top"><img src="functions/grid.png" width="192" alt="grid(4, 4, 0.06, 0.12)"><br><code>grid(4, 4, 0.06, 0.12)</code><br><code>grid(columns, rows, gap, bevel)</code>: aligned tiles. Gap and bevel are optional.</td>
-    <td width="33%" valign="top"><img src="functions/grid_x.png" width="192" alt="grid(4, 4).x + 0.5"><br><code>grid(4, 4).x + 0.5</code><br><code>.x</code> and <code>.y</code> run from −0.5 to 0.5 in each unit; the other patterns have them too.</td>
+    <td width="33%" valign="top"><img src="functions/grid_x.png" width="192" alt="grid(4, 4).x + 0.5"><br><code>grid(4, 4).x + 0.5</code><br><code>.x</code> and <code>.y</code> run from −0.5 to 0.5 in each unit; the other patterns have them too. A count of 0 is one tile across the whole map.</td>
     <td width="33%" valign="top"><img src="functions/flower.png" width="192" alt="a flower on every tile"><br><code>smoothstep(0, 0.03, 0.3 + 0.1 * cos(atan2(p.y, p.x) * 6) - sqrt(p.x * p.x + p.y * p.y))</code><br>With <code>p = grid(3, 3)</code>. Also <code>pow</code>, <code>mod</code>, <code>floor</code>, <code>fract</code>, <code>sin</code> and <code>pi</code>.</td>
   </tr>
   <tr>

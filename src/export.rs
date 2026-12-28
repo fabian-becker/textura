@@ -1154,9 +1154,19 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         "hex_deck",
         "mossy_cobbles",
         "mosaic",
+        "trim",
     ];
     /// Also shown as a whole contact sheet in the README.
-    const SHEETS: &[&str] = &["brick", "old_brick", "foundry", "slate", "leaf_litter"];
+    const SHEETS: &[&str] = &[
+        "brick",
+        "old_brick",
+        "foundry",
+        "slate",
+        "leaf_litter",
+        "trim",
+    ];
+    /// Made for maps twice as wide as high.
+    const WIDE: &[&str] = &["trim"];
 
     #[test]
     fn every_example_renders_and_is_in_the_gallery() {
@@ -1228,16 +1238,17 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         };
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let write = |path: String, png: Vec<u8>| std::fs::write(root.join(path), png).unwrap();
-        let bake = |src: &str, size| crate::render::bake(&compile(src), size, size).unwrap();
+        let bake =
+            |src: &str, width, height| crate::render::bake(&compile(src), width, height).unwrap();
         std::fs::create_dir_all(root.join("docs/gallery")).unwrap();
         std::fs::create_dir_all(root.join("docs/functions")).unwrap();
         std::thread::scope(|scope| {
             if wanted("icon") {
-                let icon = icon_sphere(&bake(ICON_MATERIAL, 1024), 528).unwrap();
+                let icon = icon_sphere(&bake(ICON_MATERIAL, 1024, 1024), 528).unwrap();
                 write("target/icon-sphere.png".into(), icon);
             }
             for (name, field) in FUNCTIONS.iter().filter(|f| wanted(f.0)) {
-                let maps = bake(&format!("seed = 7\npbr(albedo={field})"), 192);
+                let maps = bake(&format!("seed = 7\npbr(albedo={field})"), 192, 192);
                 let data: Vec<u8> = maps.pixels.iter().flat_map(|p| p.albedo).collect();
                 let (color, depth) = (png::ColorType::Rgb, png::BitDepth::Eight);
                 let mut image = Vec::new();
@@ -1247,7 +1258,8 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
             for name in EXAMPLES.iter().filter(|name| wanted(name)) {
                 scope.spawn(move || {
                     let src = root.join(format!("examples/{name}.tex"));
-                    let maps = bake(&std::fs::read_to_string(src).unwrap(), 1024);
+                    let width = if WIDE.contains(name) { 2048 } else { 1024 };
+                    let maps = bake(&std::fs::read_to_string(src).unwrap(), width, 1024);
                     let card = sphere_card(&maps, 400).unwrap();
                     write(format!("docs/gallery/{name}.png"), card);
                     if SHEETS.contains(name) {

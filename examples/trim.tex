@@ -1,0 +1,79 @@
+// Trim sheet: strips of parts for walls, frames and beams. Made for --size 1024x512; a longer
+// sheet shows more of the same parts.
+seed = 31
+v = (grid(0, 0).y + 0.5) * 16            // down the whole sheet: 0 at the top, 16 at the bottom
+fn strip(a, b) { return threshold(a, v) * (1 - threshold(b, v)) }
+fn inside(a, b) { return min(v - a, b - v) / 16 }                  // distance from its borders
+fn beside(p, n) { return (0.5 - abs(p.x)) / n }                    // and from those of n parts
+fn dome(x, y, r) { return sqrt(1 - (x * x + y * y) / (r * r)) }
+
+grain = fbm(70, 3)
+stain = fbm(5, 5)
+brushed = directional_noise(8, 180)
+steel = surface(albedo="#a3a6a9" * (0.72 + brushed * 0.2 + stain * 0.2),
+    roughness=0.28 + brushed * 0.14 + stain * 0.15, metallic=1)
+
+// 0..4: painted panels with a groove around them and a bolt in each corner
+p = grid(2, 0)
+edge = min(beside(p, 2), inside(0, 4))
+groove = 1 - smoothstep(0.002, 0.005, abs(edge - 0.048))
+bolt = dome(beside(p, 2) - 0.025, inside(0, 4) - 0.025, 0.010)
+panels = surface(albedo=mix("#7f8f86", "#aab3a2", p.id) * (0.85 + grain * 0.2),
+    height=smoothstep(0.002, 0.01, edge) * 0.45 - groove * 0.12 + bolt * 0.25,
+    roughness=0.5 + grain * 0.2)
+
+// 4..5: hazard stripes
+bar = smoothstep(0.235, 0.255, abs(fract(grid(8, 0).x + v * 0.5) - 0.5))
+stripes = surface(albedo=mix("#201f20", "#dca21a", bar) * (0.8 + grain * 0.25), height=0.42,
+    roughness=0.55 + grain * 0.2)
+
+// 5..7: ventilation slots with a fin in each
+s = grid(14, 0)
+slot = min(beside(s, 14) - 0.013, inside(5, 7) - 0.022)
+hole = smoothstep(0, 0.005, slot)
+vents = surface(albedo="#50555b" * (0.8 + grain * 0.3) * (1 - hole * 0.7),
+    height=0.45 + smoothstep(-0.01, -0.004, slot) * 0.06 - hole * (0.3 + s.x * 0.5), roughness=0.55)
+
+// 7..8: lamps
+glass = smoothstep(0, 0.006, min(beside(p, 2) - 0.03, inside(7, 8) - 0.015))
+lamps = surface(albedo=mix("#2b2e32", "#d8efff", glass), height=0.42 - glass * 0.12,
+    roughness=0.45 - glass * 0.3, emission=glass * "#58c8ff")
+
+// 8..11: a beam with two rows of rivets
+r = grid(12, 0)
+flange = smoothstep(0, 0.006, 0.038 - inside(8, 11))
+rivet = dome(r.x / 12, inside(8, 11) - 0.019, 0.011)
+beam = surface(albedo="#8a3222" * (0.85 + grain * 0.2), height=0.2 + flange * 0.2 + rivet * 0.22,
+    roughness=0.5 + grain * 0.2)
+
+// 11..13: a copper pipe with patina and clamps
+round = sqrt(1 - pow(abs(v - 12) / 0.8, 2))
+clamps = smoothstep(0, 0.003, beside(p, 2) - 0.215)
+patina = smoothstep(0.47, 0.62, fbm(9, 5) + (1 - round) * 0.1)
+copper = surface(albedo=mix("#c98660", "#54806f", patina) * (0.65 + brushed * 0.2 + stain * 0.3),
+    height=round * 0.5, roughness=0.3 + patina * 0.4, metallic=1 - patina * 0.5)
+pipe = layer(copper, surface(steel, height=round * 0.5 + 0.06), clamps)
+
+// 13..16: tread plate
+g = grid(16, 16)
+turned = checker(16, 16)
+along = mix(g.x + g.y, g.x - g.y, turned) * 0.71
+across = mix(g.x - g.y, g.x + g.y, turned) * 0.71
+lens = smoothstep(0, 0.09, 0.15 - along * along * 0.75 - abs(across))
+tread = surface(steel, albedo=steel.albedo * (0.75 + lens * 0.4), height=0.3 + lens * 0.2)
+
+upper = layer(panels, stripes, strip(4, 5))
+middle = layer(vents, lamps, strip(7, 8))
+lower = layer(layer(beam, pipe, strip(11, 13)), tread, strip(13, 16))
+parts = layer(layer(upper, middle, strip(5, 8)), lower, strip(8, 16))
+
+// Paint chips along the edges, and dirt gathers in recesses and runs down the sheet.
+relief = parts.height
+chip = smoothstep(0.525, 0.56, curvature(relief, 0.005) + (fbm(34, 5) - 0.5) * 0.14)
+painted = 1 - parts.metallic
+bare = layer(parts, surface(steel, height=relief, emission=parts.emission), chip * painted)
+open = blur(occlusion(relief, 0.02, 0.1), 0.004)
+runs = smoothstep(0.5, 0.8, directional_noise(120, 4)) * smoothstep(0.45, 0.6, stain) * painted
+dirt = clamp((1 - open) * 1.4 + runs * 0.35 + smoothstep(0.45, 0.75, stain) * 0.3)
+pbr(bare, albedo=mix(bare.albedo, "#1f1a16", dirt * 0.8), roughness=bare.roughness + dirt * 0.3,
+    ao=open, emission_strength=3, strength=0.03)
