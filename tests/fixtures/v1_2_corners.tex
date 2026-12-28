@@ -1,0 +1,23 @@
+// Things that 1.2.0 accepted without documenting them, and names that are words of the
+// language since then.
+seed = 77
+nothing = 0.5 - 0.5
+unused = 1 / nothing          // only an error where a map needs it
+huge = 99999999999999999999999999999 * 99999999999999999999999999999
+also_unused = max(abs(huge - huge), clamp(huge))
+
+fn = 5. - 0.6                 // a number may end with its dot
+include = noise(7)
+image = include * 0.1
+return = voronoi(5, image, image).distance
+scatter = return.id           // back from one property of a cell to another
+pi = warp(voronoi(6).id, 0.1, image)
+at = rotate(pi, 2, 1)
+grid = bricks(6, 3, 0.1, 0.1)
+
+albedo = surface(albedo=mix("#884422", "#d0d8e0", scatter), height=return / fn, roughness=(pi).distance)
+hexagons = albedo
+disc = surface(albedo=1, height=grid, roughness=return)
+chained = disc.height.id * 0.6 + disc.roughness.distance * 0.4  // a property of a channel
+other = surface(albedo=chained, height=at.distance * 0.4, metallic=disc.roughness.id)
+pbr(layer(albedo, other, grid), ao=1 - hexagons.height, strength=0.03)

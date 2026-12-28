@@ -7,6 +7,7 @@ use std::f32::consts::SQRT_2;
 
 /// The stamp at falling resolutions. Each texel holds value times coverage and coverage, so
 /// that both can be averaged and interpolated.
+#[derive(Default)]
 pub(super) struct Sprite {
     levels: Vec<(usize, Vec<[f32; 2]>)>,
     /// Left, right, top and bottom of what is covered, measured from the center.
@@ -89,6 +90,7 @@ struct Entry {
     x: f32,
     y: f32,
 }
+#[derive(Default)]
 pub(super) struct Layout {
     sprite: Sprite,
     pieces: Vec<Piece>,
@@ -114,9 +116,13 @@ impl Layout {
         let width = SQRT_2 * scatter.size.1 / scatter.n as f32;
         let under = |k: usize| (width / sides[k] * bins[k] as f32) as usize + 2;
         let piece = size_of::<Piece>() + under(0) * under(1) * size_of::<Entry>();
+        texels * size_of::<[f32; 2]>()
+            + Self::pieces(scatter, sides) * piece
+            + bins[0] * bins[1] * size_of::<u32>()
+    }
+    pub fn pieces(scatter: &Scatter, sides: Sides) -> usize {
         let [columns, rows] = sides.map(|side| along(scatter.n, side) as usize);
-        let pieces = columns * rows * scatter.layers as usize;
-        texels * size_of::<[f32; 2]>() + pieces * piece + bins[0] * bins[1] * size_of::<u32>()
+        columns * rows * scatter.layers as usize
     }
     /// `chance` gives the probability that a piece centered at a point is there.
     pub fn new(

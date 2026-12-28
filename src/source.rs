@@ -14,12 +14,14 @@ const MAX_IMAGE_MIB: usize = 128;
 /// The host's side of file access. The compiler itself does no I/O.
 pub trait Files {
     /// The file that `path` means when it is written in file `from`, which is empty for the
-    /// program itself. Returns a name that is the same for every path to that file.
-    fn load(&self, from: &str, path: &str) -> Result<(String, Vec<u8>)>;
+    /// program itself. Returns a name that is the same for every path to that file, and its
+    /// content, unless that name is `known`: a program may name a file any number of times.
+    fn load(&self, from: &str, path: &str, known: &dyn Fn(&str) -> bool) -> Result<Loaded>;
 }
+pub type Loaded = (String, Option<Vec<u8>>);
 /// No files at all.
 impl Files for () {
-    fn load(&self, _: &str, path: &str) -> Result<(String, Vec<u8>)> {
+    fn load(&self, _: &str, path: &str, _: &dyn Fn(&str) -> bool) -> Result<Loaded> {
         Err(format!("cannot read {path}: no folder to read from"))
     }
 }
@@ -95,6 +97,10 @@ fn can_end(token: &str) -> bool {
 
 impl Source {
     pub fn link(program: &str, files: &dyn Files) -> Result<Self> {
+        // Before any file is read for it.
+        if program.len() > MAX_BYTES {
+            return Err("source exceeds 64 KiB".into());
+        }
         let mut source = Source {
             files: vec![String::new()],
             ..Source::default()
@@ -106,7 +112,9 @@ impl Source {
             source.lines.clear();
         }
         if source.text.len() > MAX_BYTES {
-            return Err("source exceeds 64 KiB".into());
+            let message =
+                "source exceeds 64 KiB once its includes are joined and its images are in inputs/";
+            return Err(message.into());
         }
         Ok(source)
     }
@@ -139,6 +147,9 @@ impl Source {
                 }
                 let path = token.trim_matches('"');
                 if before[1] == "include" && token.starts_with('"') {
+                    if end != here {
+                        return Err(self.error(end, "put include and its path on one line"));
+                    }
                     // What is missing would otherwise be looked for in the other file.
                     if open != 0 || body != 0 || !can_end(before[0]) {
                         let message = "the definition before include is incomplete";
@@ -177,12 +188,14 @@ impl Source {
         if !kind.is_some_and(|kind| kind.eq_ignore_ascii_case("png")) {
             return Err(self.error(here, "image takes the path of a .png file"));
         }
+        let loaded = |file: &str| self.assets.iter().find(|asset| asset.file == file);
         let (file, bytes) = files
-            .load(&self.files[here.0], path)
+            .load(&self.files[here.0], path, &|file| loaded(file).is_some())
             .map_err(|message| self.error(here, &message))?;
-        if let Some(asset) = self.assets.iter().find(|asset| asset.file == file) {
+        if let Some(asset) = loaded(&file) {
             return Ok(asset.name.clone());
         }
+        let bytes = bytes.unwrap_or_default();
         let total = self
             .assets
             .iter()
@@ -228,13 +241,14 @@ impl Source {
             let message = format!("includes are nested more than {MAX_DEPTH} levels deep");
             return Err(self.error(here, &message));
         }
+        let known = |name: &str| self.files.iter().any(|file| file == name);
         let (name, bytes) = files
-            .load(&self.files[here.0], path)
+            .load(&self.files[here.0], path, &known)
             .map_err(|message| self.error(here, &message))?;
         // Once is enough: two libraries may share a third one.
-        if self.files.contains(&name) {
+        let Some(bytes) = bytes.filter(|_| !known(&name)) else {
             return Ok(());
-        }
+        };
         let text = String::from_utf8(bytes)
             .map_err(|_| self.error(here, &format!("{name} is not a text file")))?;
         if self.text.len() + text.len() > MAX_BYTES {
@@ -270,12 +284,12 @@ mod tests {
     /// Files in memory, named by their path from the program.
     struct Shelf(&'static [(&'static str, &'static str)]);
     impl Files for Shelf {
-        fn load(&self, from: &str, path: &str) -> Result<(String, Vec<u8>)> {
+        fn load(&self, from: &str, path: &str, _: &dyn Fn(&str) -> bool) -> Result<Loaded> {
             let folder = from.rfind('/').map_or("", |end| &from[..=end]);
             let name = format!("{folder}{path}");
             let file = self.0.iter().find(|file| file.0 == name);
             let (_, text) = file.ok_or_else(|| format!("{name} is missing"))?;
-            Ok((name, text.as_bytes().to_vec()))
+            Ok((name, Some(text.as_bytes().to_vec())))
         }
     }
     fn fail(program: &str, shelf: &'static [(&'static str, &'static str)]) -> String {
@@ -375,8 +389,9 @@ mod tests {
         // An export that is exported again stays the same.
         struct Export(Vec<(String, Vec<u8>)>);
         impl Files for Export {
-            fn load(&self, _: &str, path: &str) -> Result<(String, Vec<u8>)> {
-                Ok(self.0.iter().find(|file| file.0 == path).unwrap().clone())
+            fn load(&self, _: &str, path: &str, _: &dyn Fn(&str) -> bool) -> Result<Loaded> {
+                let (name, bytes) = self.0.iter().find(|file| file.0 == path).unwrap();
+                Ok((name.clone(), Some(bytes.clone())))
             }
         }
         let again = Source::link(&source.text, &Export(files.clone())).unwrap();
@@ -441,6 +456,11 @@ mod tests {
                 "a.tex line 3: the last definition of this file is incomplete",
             ),
             (
+                "a = 1 include // lines\n\n\"a.tex\" pbr(albedo=b)",
+                &[("a.tex", "b = 1")],
+                "line 1: put include and its path on one line",
+            ),
+            (
                 "include \"1.tex\"",
                 LOOP,
                 "8.tex line 1: includes are nested more than 8",
@@ -453,5 +473,33 @@ mod tests {
         let shelf: &'static [(&str, &str)] = Box::leak(Box::new([("long.tex", long)]));
         assert!(fail("include \"long.tex\"", shelf).contains("exceed 64 KiB"));
         assert!(fail(long, &[]).contains("exceeds 64 KiB"));
+    }
+    #[test]
+    fn files_are_read_once_and_not_for_a_program_that_is_too_long() {
+        /// Counts how often the content of a file is read.
+        struct Counter(std::cell::Cell<usize>);
+        impl Files for Counter {
+            fn load(&self, _: &str, path: &str, known: &dyn Fn(&str) -> bool) -> Result<Loaded> {
+                if known(path) {
+                    return Ok((path.to_owned(), None));
+                }
+                self.0.set(self.0.get() + 1);
+                Ok((path.to_owned(), Some(b"b = 1".to_vec())))
+            }
+        }
+        let reads = |line: &str, count: usize| {
+            let files = Counter(0.into());
+            let source = Source::link(&line.repeat(count), &files);
+            (source.map(|source| source.text), files.0.get())
+        };
+        let joined = "// From a.tex:\nb = 1\n".to_string();
+        assert_eq!(reads("include \"a.tex\"\n", 1000), (Ok(joined), 1));
+        let joined = "image(\"inputs/a.png\")\n".repeat(1000);
+        assert_eq!(reads("image(\"a.png\")\n", 1000), (Ok(joined), 1));
+        let error = Err("source exceeds 64 KiB".to_string());
+        assert_eq!(reads("image(\"a.png\")\n", 5000), (error, 0));
+        // The names that the images get are longer.
+        let (joined, _) = reads("image(\"a.png\")\n", 4000);
+        assert!(joined.unwrap_err().ends_with("images are in inputs/"));
     }
 }

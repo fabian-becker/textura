@@ -4,14 +4,15 @@ mod scatter;
 mod scene;
 
 use crate::image::Image;
-use crate::lang::{Alpha, Filter, Op, Program, Rgb, Scatter, arithmetic};
+use crate::lang::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use filters::Field;
 use patterns::{
     Unit, bricks, cells, grid, herringbone, hexagons, mix, noise, scratches, shape, smooth,
 };
 use scatter::{Layout, Sprite};
-use scene::Scene;
+use scene::{Key, Scene};
 use std::{
+    collections::HashMap,
     f32::consts::{SQRT_2, TAU},
     sync::Arc,
     thread,
@@ -96,6 +97,23 @@ impl Scene<'_> {
         }
         steps.reverse();
         steps
+    }
+    /// Rough time that these steps take at one pixel. The unit is the slowest filter, about half
+    /// a microsecond.
+    fn effort(&self, steps: &[Step]) -> f64 {
+        let effort = |step: &Step| match self.nodes[step.node] {
+            _ if step.cached => 0.0,
+            Op::Number(_) | Op::Color(_) => 0.0,
+            Op::Filter(..) => 1.0,
+            Op::Cells(..) => 0.5,
+            Op::Fbm(_, octaves) => 0.05 * octaves as f64,
+            Op::Scatter(k) => {
+                let scatter = &self.program.scatters[k];
+                0.1 + 0.02 * scatter.layers as f64 + 0.2 * scatter.cover() as f64
+            }
+            _ => 0.1,
+        };
+        0.1 + steps.iter().map(effort).sum::<f64>()
     }
     fn sample(
         &self,
@@ -283,14 +301,20 @@ impl Maps {
         ])
     }
 }
+/// Evaluate `roots` at every pixel. The rehearsal only adds up what that takes, for `node`.
 fn raster<T: Default + Clone + Send>(
     scene: &Scene,
     ready: &Ready,
     roots: &[usize],
+    (budget, node): (&mut Budget, usize),
     collect: impl Fn(&[Rgb]) -> T + Sync,
 ) -> Result<Vec<T>, String> {
     let (width, height) = (scene.width, scene.height);
     let steps = scene.plan(roots, ready);
+    budget.work(scene, node, width * height, scene.effort(&steps))?;
+    if budget.rehearsal {
+        return Ok(vec![]);
+    }
     let steps = steps.as_slice();
     let collect = &collect;
     let mut pixels = vec![T::default(); width * height];
@@ -322,19 +346,35 @@ fn raster<T: Default + Clone + Send>(
 
 /// Fields kept for the filters of a program, and the memory that these, all scattered pieces and
 /// scaled images may occupy at the requested resolution. Nothing is ever returned to the
-/// budget, so it also bounds the work for stamps that contain other scatters.
+/// budget.
 const MAX_FILTER_INPUTS: usize = 16;
 const MAX_RASTER_BYTES: usize = 512 * 1024 * 1024;
+/// Time for each pixel of the map, in units of the slowest filter: enough for 512 of them in
+/// every filter input and in the maps. That was all that 1.2.0 accepted. The graphs of large
+/// stamps and of the chances of many pieces could take far longer.
+const MAX_EFFORT: usize = 512 * (MAX_FILTER_INPUTS + 1);
+/// Smaller maps may take as long as one with this many pixels.
+const FEWEST_PIXELS: usize = 64 * 64;
 
+/// What a program has used so far, for the map and for all stamps in it.
 #[derive(Default)]
 struct Budget {
     inputs: usize,
     bytes: usize,
+    effort: f64,
+    /// Pixels of the map, which the effort is measured by.
+    pixels: usize,
+    /// Nothing is drawn: a first round adds up what the second one takes, so that a greedy
+    /// program is refused at once.
+    rehearsal: bool,
+    /// The pieces by scatter node, its tile and the pixels per unit of length. Without sharing
+    /// them, scatters inside stamps would be laid out exponentially often.
+    layouts: HashMap<Key, Arc<Layout>>,
 }
 impl Budget {
-    fn spend(
+    fn keep(
         &mut self,
-        program: &Program,
+        scene: &Scene,
         node: usize,
         inputs: usize,
         bytes: usize,
@@ -346,7 +386,22 @@ impl Budget {
                 "filters, scattered pieces and images exceed {MAX_FILTER_INPUTS} fields or {} MiB; use fewer of them or lower the resolution",
                 MAX_RASTER_BYTES / (1024 * 1024)
             );
-            return Err(program.error(node, &message));
+            return Err(scene.program.error(node, &message));
+        }
+        Ok(())
+    }
+    /// `effort` at each of `points`.
+    fn work(
+        &mut self,
+        scene: &Scene,
+        node: usize,
+        points: usize,
+        effort: f64,
+    ) -> Result<(), String> {
+        self.effort += points as f64 * effort;
+        if self.effort > (MAX_EFFORT * self.pixels.max(FEWEST_PIXELS)) as f64 {
+            let message = "this takes too long to draw. Every stamp, chance, filter input and moved image evaluates all that it is made of once more: make them of fewer nodes, or use fewer or smaller pieces";
+            return Err(scene.program.error(node, message));
         }
         Ok(())
     }
@@ -355,15 +410,15 @@ impl Budget {
 /// Rasterize each unique filter input and lay out each scatter once, in graph order, so that
 /// filters and scatters can be chained. Ordinary graphs need neither.
 fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready, String> {
-    let program = scene.program;
     let mut ready = Ready::new(scene);
+    for (node, layout) in ready.layouts.iter_mut().enumerate() {
+        *layout = budget.layouts.get(&scene.key(node)).cloned();
+    }
     let steps = scene.plan(roots, &ready);
-    // Refuse what is too large before spending time on the first raster.
     // Each field to keep, and the first filter that needs it.
     let mut kept = std::collections::BTreeMap::new();
-    let mut calls = Vec::new();
     for &Step { node, .. } in &steps {
-        match program.nodes[node] {
+        match scene.nodes[node] {
             Op::Filter(src, filter) => {
                 kept.entry(src).or_insert(node);
                 if let Filter::SlopeBlur(guide, _) = filter {
@@ -373,21 +428,12 @@ fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready,
             Op::Transform(..) => {
                 kept.entry(node).or_insert(node);
             }
-            Op::Scatter(k) if !calls.contains(&(k, scene.sides[node])) => {
-                calls.push((k, scene.sides[node]));
-                let bytes = Layout::bytes(&program.scatters[k], scene.sides[node], scene.unit);
-                budget.spend(program, node, 0, bytes)?;
-            }
             _ => {}
         }
     }
-    for filter in kept.values() {
-        let bytes = scene.width * scene.height * size_of::<f32>();
-        budget.spend(program, *filter, 1, bytes)?;
-    }
     for Step { node, .. } in steps {
         match scene.nodes[node] {
-            Op::Scatter(k) => {
+            Op::Scatter(k) if ready.layouts[node].is_none() => {
                 // Copies of a scatter on tiles of one shape share their pieces.
                 let same = |&other: &usize| {
                     matches!(scene.nodes[other], Op::Scatter(call) if call == k)
@@ -396,7 +442,7 @@ fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready,
                 let twin = (0..node).find(same).and_then(|i| ready.layouts[i].clone());
                 ready.layouts[node] = Some(match twin {
                     Some(layout) => layout,
-                    None => Arc::new(lay_out(scene, node, k, &ready, budget)?),
+                    None => lay_out(scene, node, k, &ready, budget)?,
                 });
             }
             Op::Image(k, copies) => {
@@ -406,19 +452,27 @@ fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready,
             _ => {}
         }
         // A raster may read those of lower nodes, so take them in order as well.
-        if kept.contains_key(&node) {
-            let field = |node: usize| {
-                let data = raster(scene, &ready, &[node], |values| values[node][0])?;
-                Ok::<_, String>(Field {
-                    width: scene.width,
-                    height: scene.height,
-                    unit: scene.unit,
-                    data,
-                })
+        if let Some(&filter) = kept.get(&node) {
+            let (width, height, unit) = (scene.width, scene.height, scene.unit);
+            budget.keep(scene, filter, 1, width * height * size_of::<f32>())?;
+            let (source, transform) = match scene.nodes[node] {
+                Op::Transform(source, how) => (source, Some(how)),
+                _ => (node, None),
             };
-            ready.fields[node] = Some(match program.nodes[node] {
-                Op::Transform(source, how) => field(source)?.transform(how),
-                _ => field(node)?,
+            let collect = |values: &[Rgb]| values[source][0];
+            let data = raster(scene, &ready, &[source], (budget, filter), collect)?;
+            let field = Field {
+                width,
+                height,
+                unit,
+                data,
+            };
+            if transform.is_some() {
+                budget.work(scene, filter, width * height, 0.25)?;
+            }
+            ready.fields[node] = Some(match transform {
+                Some(how) if !budget.rehearsal => field.transform(how),
+                _ => field,
             });
         }
     }
@@ -426,13 +480,25 @@ fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready,
 }
 
 /// How far the coordinate node `uv` usually moves from one pixel to the next, across and down.
-fn footprint(scene: &Scene, uv: usize, ready: &Ready) -> Result<[f32; 2], String> {
+/// The rehearsal only adds up what that takes, for `node`.
+fn footprint(
+    scene: &Scene,
+    uv: usize,
+    ready: &Ready,
+    (budget, node): (&mut Budget, usize),
+) -> Result<[f32; 2], String> {
     // A few lines of pixels tell enough, unless the image shows in few places.
     const FEW_LINES: usize = 3;
     const MOST_LINES: usize = 16;
     const ENOUGH_STEPS: usize = 100;
     let (width, height) = (scene.width, scene.height);
     let steps = scene.plan(&[uv], ready);
+    // Two directions, followed by one thread.
+    let points = 2 * MOST_LINES * width.max(height);
+    budget.work(scene, node, points, scene.effort(&steps) * 4.0)?;
+    if budget.rehearsal {
+        return Ok([0.0; 2]);
+    }
     let mut state = State::new(scene);
     let mut at = |x: usize, y: usize| {
         let (x, y) = (x % width, y % height);
@@ -482,8 +548,11 @@ fn scaled(
     let image = &scene.program.images[k];
     let steps = match scene.program.uvs[node] {
         None => [scene.width, scene.height].map(|pixels| 1.0 / pixels as f32),
-        Some(uv) => footprint(scene, uv, ready)?,
+        Some(uv) => footprint(scene, uv, ready, (budget, node))?,
     };
+    if budget.rehearsal {
+        return Ok(image.clone());
+    }
     let fit = |texels: usize, axis: usize| {
         let step = steps[axis] * copies[axis] as f32;
         let wanted = (1.0 / step.max(1e-6)).round() as usize;
@@ -502,7 +571,7 @@ fn scaled(
     if let Some(twin) = twin.next() {
         return Ok(twin.clone());
     }
-    budget.spend(scene.program, node, 0, Image::bytes(width, height))?;
+    budget.keep(scene, node, 0, Image::bytes(width, height))?;
     Ok(Arc::new(image.shrunk(width, height)))
 }
 
@@ -514,14 +583,20 @@ fn lay_out(
     k: usize,
     ready: &Ready,
     budget: &mut Budget,
-) -> Result<Layout, String> {
-    let program = scene.program;
-    let Scatter { stamp, chance, .. } = program.scatters[k];
-    let (sides, unit) = (scene.sides[node], scene.unit);
-    let fine = Sprite::resolution(&program.scatters[k], unit);
+) -> Result<Arc<Layout>, String> {
+    let key = scene.key(node);
+    // A stamp may have needed it in the meantime.
+    if let Some(layout) = budget.layouts.get(&key) {
+        return Ok(layout.clone());
+    }
+    let (program, sides, unit) = (scene.program, scene.sides[node], scene.unit);
+    let scatter = &program.scatters[k];
+    budget.keep(scene, node, 0, Layout::bytes(scatter, sides, unit))?;
+    let fine = Sprite::resolution(scatter, unit);
     let square = Scene::new(program, fine, fine);
-    let drawn = prepare(&square, &[stamp], budget)?;
-    let samples = raster(&square, &drawn, &[stamp], |values| values[stamp][0])?;
+    let stamp = prepare(&square, &[scatter.stamp], budget)?;
+    let collect = |values: &[Rgb]| values[scatter.stamp][0];
+    let samples = raster(&square, &stamp, &[scatter.stamp], (budget, node), collect)?;
 
     // The chance lies on the same tile as the pieces, which need not be the whole map.
     let other = Scene::on(program, sides, unit);
@@ -529,24 +604,29 @@ fn lay_out(
     let (scene, ready) = if sides == scene.whole() {
         (scene, ready)
     } else {
-        other_ready = prepare(&other, &[chance], budget)?;
+        other_ready = prepare(&other, &[scatter.chance], budget)?;
         (&other, &other_ready)
     };
-    let steps = scene.plan(&[chance], ready);
-    let mut state = State::new(scene);
-    let pixel = |t: f32, pixels: usize| ((t * pixels as f32) as usize).min(pixels - 1);
-    Layout::new(
-        &program.scatters[k],
-        Sprite::new(&samples, fine),
-        sides,
-        unit,
-        program.seed,
-        |x, y| {
+    let steps = scene.plan(&[scatter.chance], ready);
+    // One thread places the pieces, which takes about as long as a filter for each.
+    let pieces = Layout::pieces(scatter, sides);
+    budget.work(scene, node, pieces, (1.0 + scene.effort(&steps)) * 4.0)?;
+    let layout = if budget.rehearsal {
+        Layout::default()
+    } else {
+        let mut state = State::new(scene);
+        let pixel = |t: f32, pixels: usize| ((t * pixels as f32) as usize).min(pixels - 1);
+        let chance = |x, y| {
             let index = pixel(y, scene.height) * scene.width + pixel(x, scene.width);
             scene.sample((x, y), index, &steps, ready, &mut state)?;
-            Ok(state.values[chance][0])
-        },
-    )
+            Ok(state.values[scatter.chance][0])
+        };
+        let sprite = Sprite::new(&samples, fine);
+        Layout::new(scatter, sprite, sides, unit, program.seed, chance)?
+    };
+    let layout = Arc::new(layout);
+    budget.layouts.insert(key, layout.clone());
+    Ok(layout)
 }
 
 pub fn bake(program: &Program, width: usize, height: usize) -> Result<Maps, String> {
@@ -560,8 +640,24 @@ pub fn bake(program: &Program, width: usize, height: usize) -> Result<Maps, Stri
     roots.extend(program.emission.map(|(color, _)| color));
     roots.extend(program.opacity.map(|(mask, _)| mask));
     let scene = Scene::new(program, width, height);
-    let ready = prepare(&scene, &roots, &mut Budget::default())?;
-    let pixels = raster(&scene, &ready, &roots, |values| program.pixel(values))?;
+    let draw = |rehearsal| {
+        let mut budget = Budget {
+            pixels: width * height,
+            rehearsal,
+            ..Budget::default()
+        };
+        let ready = prepare(&scene, &roots, &mut budget)?;
+        let collect = |values: &[Rgb]| program.pixel(values);
+        raster(
+            &scene,
+            &ready,
+            &roots,
+            (&mut budget, program.albedo),
+            collect,
+        )
+    };
+    draw(true)?;
+    let pixels = draw(false)?;
     Ok(Maps {
         width,
         height,
