@@ -112,7 +112,9 @@ impl Source {
             source.lines.clear();
         }
         if source.text.len() > MAX_BYTES {
-            return Err("source exceeds 64 KiB".into());
+            let message =
+                "source exceeds 64 KiB once its includes are joined and its images are in inputs/";
+            return Err(message.into());
         }
         Ok(source)
     }
@@ -186,13 +188,14 @@ impl Source {
         if !kind.is_some_and(|kind| kind.eq_ignore_ascii_case("png")) {
             return Err(self.error(here, "image takes the path of a .png file"));
         }
+        let loaded = |file: &str| self.assets.iter().find(|asset| asset.file == file);
         let (file, bytes) = files
-            .load(&self.files[here.0], path, &|_| false)
+            .load(&self.files[here.0], path, &|file| loaded(file).is_some())
             .map_err(|message| self.error(here, &message))?;
-        let bytes = bytes.unwrap();
-        if let Some(asset) = self.assets.iter().find(|asset| asset.file == file) {
+        if let Some(asset) = loaded(&file) {
             return Ok(asset.name.clone());
         }
+        let bytes = bytes.unwrap_or_default();
         let total = self
             .assets
             .iter()
@@ -473,27 +476,30 @@ mod tests {
     }
     #[test]
     fn files_are_read_once_and_not_for_a_program_that_is_too_long() {
-        /// Counts how often the content of its only file is read.
+        /// Counts how often the content of a file is read.
         struct Counter(std::cell::Cell<usize>);
         impl Files for Counter {
-            fn load(&self, _: &str, _: &str, known: &dyn Fn(&str) -> bool) -> Result<Loaded> {
-                let name = "a.tex".to_string();
-                if known(&name) {
-                    return Ok((name, None));
+            fn load(&self, _: &str, path: &str, known: &dyn Fn(&str) -> bool) -> Result<Loaded> {
+                if known(path) {
+                    return Ok((path.to_owned(), None));
                 }
                 self.0.set(self.0.get() + 1);
-                Ok((name, Some(b"b = 1".to_vec())))
+                Ok((path.to_owned(), Some(b"b = 1".to_vec())))
             }
         }
-        let reads = |count: usize| {
+        let reads = |line: &str, count: usize| {
             let files = Counter(0.into());
-            let program = "include \"a.tex\"\n".repeat(count);
-            let source = Source::link(&program, &files);
+            let source = Source::link(&line.repeat(count), &files);
             (source.map(|source| source.text), files.0.get())
         };
         let joined = "// From a.tex:\nb = 1\n".to_string();
-        assert_eq!(reads(1000), (Ok(joined), 1));
+        assert_eq!(reads("include \"a.tex\"\n", 1000), (Ok(joined), 1));
+        let joined = "image(\"inputs/a.png\")\n".repeat(1000);
+        assert_eq!(reads("image(\"a.png\")\n", 1000), (Ok(joined), 1));
         let error = Err("source exceeds 64 KiB".to_string());
-        assert_eq!(reads(5000), (error, 0));
+        assert_eq!(reads("image(\"a.png\")\n", 5000), (error, 0));
+        // The names that the images get are longer.
+        let (joined, _) = reads("image(\"a.png\")\n", 4000);
+        assert!(joined.unwrap_err().ends_with("images are in inputs/"));
     }
 }
