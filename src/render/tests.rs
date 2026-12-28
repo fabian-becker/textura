@@ -806,6 +806,11 @@ fn hexagons_are_regular() {
         assert!((side * 14.0 - 1.0).abs() < 0.03, "{side}");
         assert!((corner / side * row - 1.0).abs() < 0.04, "{corner} {side}");
     }
+    // Coordinates in widths, as documented: they are 1 wide and 1.155 tall.
+    let most = |part: &dyn Fn((f32, f32)) -> f32| {
+        points(20000).map(|uv| part(uv).abs()).fold(0.0, f32::max)
+    };
+    assert!((most(&x) - 0.5).abs() < 0.01 && (most(&y) - 0.577).abs() < 0.01);
 }
 #[test]
 fn herringbone_planks_have_the_stated_ratio() {

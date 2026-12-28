@@ -116,8 +116,9 @@ at export.
   F2-F1 in cell units (zero on borders); c.distance is distance to nearest site.
   Scale 1..4096.
 - Each brick, tile, hexagon, plank or cell has p.id, a random 0..1, and its own coordinates
-  p.x (right, or along the plank) and p.y (down), -0.5..0.5 from its center (voronoi: cell
-  units from the site). Shapes drawn with them always tile; there is no raw UV. Example, a flower on every tile:
+  p.x (right, or along the plank) and p.y (down), -0.5..0.5 from its center (p.y of hexagons
+  -0.58..0.58, as they are taller than wide; voronoi: cell units from the site). Shapes drawn
+  with them always tile; there is no raw UV. Example, a flower on every tile:
   p = grid(4,4)  r = sqrt(p.x*p.x + p.y*p.y)  a = atan2(p.y, p.x)
   flower = smoothstep(0, 0.02, 0.3 + 0.1*cos(a*6) - r)
 - at(field, x, y): the field at that point, counted from the tile center in tile widths.
