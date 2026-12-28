@@ -7,6 +7,15 @@ v1_2/normal.png bffbca7869054388
 v1_2/orm.png dbb5d5bf6e34ca41
 v1_2/preview.png 6f33679aed81666f
 v1_2/roughness.png 7e669cdfe3c16c12
+v1_2_corners/albedo.png 017adfecf80f7f3c
+v1_2_corners/ao.png 114f7a13d5b265ce
+v1_2_corners/height.png 458a7e381a9d6ab6
+v1_2_corners/material.tres 3964cc0e9cbd847e
+v1_2_corners/metallic.png f9dca003e1ac6c85
+v1_2_corners/normal.png 99e0dfbdd3081832
+v1_2_corners/orm.png 7296e14517788aa1
+v1_2_corners/preview.png 08dd388ad75b84a7
+v1_2_corners/roughness.png 50b12e2a962491fe
 brick/albedo.png 7c510ae1ac954b15
 brick/height.png 7b007aa3d7577d11
 brick/material.tres 3964cc0e9cbd847e

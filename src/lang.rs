@@ -233,6 +233,9 @@ struct Parser<'a> {
     uvs: Vec<Option<Id>>,
     lines: Vec<usize>,
     colors: Vec<bool>,
+    /// Result of the nodes that are math on constants, so that it can be a count or a setting.
+    /// The graph keeps the math itself, so only a map that needs it asks for a finite result.
+    constants: Vec<Option<f32>>,
 }
 
 pub fn compile(src: &str) -> Result<Program> {
@@ -274,6 +277,7 @@ pub fn compile(src: &str) -> Result<Program> {
         uvs: vec![],
         lines: vec![],
         colors: vec![],
+        constants: vec![],
     };
     p.program()
         .map_err(|msg| format!("line {}: {msg}", p.line()))
@@ -324,7 +328,6 @@ impl<'a> Parser<'a> {
         if self.nodes.len() >= MAX_OPS {
             return Err(format!("limit of {MAX_OPS} operations exceeded"));
         }
-        let op = self.fold(op)?;
         let color = match op {
             Op::Color(_) => true,
             Op::Binary(_, a, b)
@@ -340,16 +343,15 @@ impl<'a> Parser<'a> {
         self.uvs.push(uv);
         self.lines.push(self.line());
         self.colors.push(color);
+        self.constants.push(self.compute(op));
         Ok(self.nodes.len() - 1)
     }
-    /// Math on constants is done right away: its result can still be a count or a setting.
-    fn fold(&self, op: Op) -> Result<Op> {
-        let one = |a: Id| match self.nodes[a] {
-            Op::Number(n) => Some(n),
-            _ => None,
-        };
+    /// The value of `op` if it is math on constants. It may be infinite or not a number.
+    fn compute(&self, op: Op) -> Option<f32> {
+        let one = |a: Id| self.constants[a];
         let both = |a, b| one(a).zip(one(b));
-        let value = match op {
+        match op {
+            Op::Number(n) => Some(n),
             Op::Binary(f, a, b) => both(a, b).map(|(a, b)| arithmetic(f, a, b)),
             Op::Zip(f, a, b) => both(a, b).map(|(a, b)| f(a, b)),
             Op::Min(a, b) => both(a, b).map(|(a, b)| a.min(b)),
@@ -358,13 +360,6 @@ impl<'a> Parser<'a> {
             Op::Abs(a) => one(a).map(f32::abs),
             Op::Clamp(a) => one(a).map(|a| a.clamp(0.0, 1.0)),
             _ => None,
-        };
-        match value {
-            Some(n) if !n.is_finite() => {
-                Err("the result of this constant math is too large".into())
-            }
-            Some(n) => Ok(Op::Number(n)),
-            None => Ok(op),
         }
     }
     /// `src` evaluated at the coordinates of node `uv`. Copies the nodes that depend on
@@ -406,9 +401,10 @@ impl<'a> Parser<'a> {
         }
     }
     fn constant(&self, i: Id) -> Result<f32> {
-        match self.nodes[i] {
-            Op::Number(n) => Ok(n),
-            _ => Err("expected a numeric constant".into()),
+        match self.constants[i] {
+            Some(n) if n.is_finite() => Ok(n),
+            Some(_) => Err("this constant math has no finite value".into()),
+            None => Err("expected a numeric constant".into()),
         }
     }
     fn integer(&self, i: Id, lo: i32, hi: i32) -> Result<i32> {
@@ -789,6 +785,10 @@ impl<'a> Parser<'a> {
         };
         if self.eat(".") {
             let field = self.take()?;
+            // One property of a unit leads to the others.
+            if let Op::Unit(pattern, _) = self.nodes[left] {
+                left = pattern
+            }
             let part = match (self.nodes[left], field) {
                 (Op::Bricks(..) | Op::Grid(..) | Op::Cells(..), "id") => Part::Id,
                 (Op::Bricks(..) | Op::Grid(..) | Op::Cells(..), "x") => Part::X,

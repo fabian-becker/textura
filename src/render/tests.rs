@@ -399,6 +399,27 @@ fn units_have_an_id_and_centered_coordinates() {
     }
 }
 #[test]
+fn one_property_of_a_unit_leads_to_the_others() {
+    for (property, pattern) in [
+        ("voronoi(5).distance", "voronoi(5)"),
+        ("bricks(4,2,0.1,0.1).x", "bricks(4,2,0.1,0.1)"),
+        (
+            "warp(voronoi(5).id,0.1,noise(3))",
+            "warp(voronoi(5),0.1,noise(3))",
+        ),
+    ] {
+        for part in ["id", "x", "y"] {
+            for uv in [(0.1, 0.2), (0.45, 0.6), (0.8, 0.95)] {
+                assert_eq!(
+                    at(&format!("({property}).{part}"), uv),
+                    at(&format!("({pattern}).{part}"), uv),
+                    "{property} {part}"
+                );
+            }
+        }
+    }
+}
+#[test]
 fn at_reads_a_field_at_given_coordinates() {
     let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.0001, "{what}: {a} {b}");
     let uv = (0.3, 0.6);
@@ -476,11 +497,27 @@ fn coordinate_and_math_errors() {
         ("at(erode(noise(4),0.1),0,0)", "their input"),
         ("atan2(\"#ffffff\",1)", "scalar"),
         ("noise(5/2)", "integer"),
-        ("pow(10,30)*pow(10,30)", "too large"),
+        ("noise(4/(2-2))", "no finite value"),
+        ("noise(pow(10,30)*pow(10,30))", "no finite value"),
+        ("1/0", "division by zero"),
     ] {
         let error = compile(&format!("pbr(\n\nalbedo={field})")).err().unwrap();
         assert!(error.contains(message), "{field}: {error}");
         assert!(error.starts_with("line 3: "), "{error}");
+    }
+    // Constant math needs a finite result only where a map uses it.
+    let huge = "9".repeat(30);
+    for math in ["1/(0.5-0.5)", "HUGE*HUGE", "-(HUGE*HUGE)"] {
+        let math = math.replace("HUGE", &huge);
+        let unused = format!("a={math}\nb=abs(a-a)+max(a,1)\npbr(albedo=1)");
+        let p = compile(&unused).unwrap_or_else(|e| panic!("{math}: {e}"));
+        assert!(bake(&p, 16).is_ok(), "{math}");
+        let used = format!("a=1\nb={math}\npbr(albedo=b)");
+        let error = bake(&compile(&used).unwrap(), 16).err().unwrap();
+        assert!(
+            error.starts_with("line 2: ") && error.contains("not a finite number"),
+            "{error}"
+        );
     }
     // Problems that depend on the position name the line as well.
     let p = compile("a = noise(4)\nb = 1 / (a - a)\npbr(albedo=b)").unwrap();
