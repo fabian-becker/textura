@@ -1272,6 +1272,27 @@ fn scatters_inside_stamps_are_laid_out_once() {
     assert!(many < few * 3, "{few} {many}");
 }
 #[test]
+fn moved_copies_of_a_scatter_share_its_pieces() {
+    // The scatter itself is not drawn, only copies of it.
+    let src = "s=scatter(disc(0.5,0.1),64,layers=4) d=0.1
+        pbr(albedo=warp(s,d,0)+warp(s,0,d)+warp(s,d,d)+rotate(s,0,1))";
+    let p = compile(src).unwrap();
+    // A quarter turn needs the pieces of a lying tile, unless the map is square.
+    for (width, height, kinds) in [(32, 32, 1), (48, 32, 2)] {
+        let mut budget = Budget::default();
+        let scene = Scene::new(&p, width, height);
+        let ready = prepare(&scene, &[p.albedo], &mut budget).unwrap();
+        let mut layouts: Vec<_> = ready.layouts.iter().flatten().map(Arc::as_ptr).collect();
+        assert_eq!(layouts.len(), 4);
+        layouts.sort();
+        layouts.dedup();
+        assert_eq!(layouts.len(), kinds, "{width}x{height}");
+        let sides = [width, height].map(|pixels| pixels as f32 / 32.0);
+        let bytes = Layout::bytes(&p.scatters[0], sides, 32);
+        assert_eq!(budget.bytes, kinds * bytes);
+    }
+}
+#[test]
 fn one_property_of_a_unit_leads_to_the_others() {
     for (property, pattern) in [
         ("voronoi(5).distance", "voronoi(5)"),

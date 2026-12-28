@@ -6,7 +6,7 @@ use crate::lang::{Op, Program};
 pub(super) type Sides = [f32; 2];
 const SQUARE: Sides = [1.0; 2];
 
-/// A node, its tile and the pixels per unit of length.
+/// A scatter call, the tile of its pieces and the pixels per unit of length.
 pub(super) type Key = (usize, [u32; 2], usize);
 
 /// A program on a tile of `width` x `height` pixels.
@@ -54,8 +54,9 @@ impl<'a> Scene<'a> {
         let place = |k: usize, pixels: usize| (k as f32 + 0.5) / pixels as f32;
         (place(x, self.width), place(y, self.height))
     }
-    pub fn key(&self, node: usize) -> Key {
-        (node, self.sides[node].map(f32::to_bits), self.unit)
+    /// What tells the pieces of scatter call `k` in `node` from others. Copies share them.
+    pub fn key(&self, node: usize, k: usize) -> Key {
+        (k, self.sides[node].map(f32::to_bits), self.unit)
     }
     /// The tile of the map itself.
     pub fn whole(&self) -> Sides {

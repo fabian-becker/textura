@@ -367,8 +367,8 @@ struct Budget {
     /// Nothing is drawn: a first round adds up what the second one takes, so that a greedy
     /// program is refused at once.
     rehearsal: bool,
-    /// The pieces by scatter node, its tile and the pixels per unit of length. Without sharing
-    /// them, scatters inside stamps would be laid out exponentially often.
+    /// All pieces so far. Without sharing them, every copy of a scatter would have its own, and
+    /// scatters inside stamps would be laid out exponentially often.
     layouts: HashMap<Key, Arc<Layout>>,
 }
 impl Budget {
@@ -411,8 +411,10 @@ impl Budget {
 /// filters and scatters can be chained. Ordinary graphs need neither.
 fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready, String> {
     let mut ready = Ready::new(scene);
-    for (node, layout) in ready.layouts.iter_mut().enumerate() {
-        *layout = budget.layouts.get(&scene.key(node)).cloned();
+    for (node, op) in scene.nodes.iter().enumerate() {
+        if let Op::Scatter(k) = *op {
+            ready.layouts[node] = budget.layouts.get(&scene.key(node, k)).cloned();
+        }
     }
     let steps = scene.plan(roots, &ready);
     // Each field to keep, and the first filter that needs it.
@@ -434,16 +436,7 @@ fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready,
     for Step { node, .. } in steps {
         match scene.nodes[node] {
             Op::Scatter(k) if ready.layouts[node].is_none() => {
-                // Copies of a scatter on tiles of one shape share their pieces.
-                let same = |&other: &usize| {
-                    matches!(scene.nodes[other], Op::Scatter(call) if call == k)
-                        && scene.sides[other] == scene.sides[node]
-                };
-                let twin = (0..node).find(same).and_then(|i| ready.layouts[i].clone());
-                ready.layouts[node] = Some(match twin {
-                    Some(layout) => layout,
-                    None => lay_out(scene, node, k, &ready, budget)?,
-                });
+                ready.layouts[node] = Some(lay_out(scene, node, k, &ready, budget)?);
             }
             Op::Image(k, copies) => {
                 let image = scaled(scene, node, (k, copies), &ready, budget)?;
@@ -584,8 +577,8 @@ fn lay_out(
     ready: &Ready,
     budget: &mut Budget,
 ) -> Result<Arc<Layout>, String> {
-    let key = scene.key(node);
-    // A stamp may have needed it in the meantime.
+    let key = scene.key(node, k);
+    // A copy or a stamp may have needed it in the meantime.
     if let Some(layout) = budget.layouts.get(&key) {
         return Ok(layout.clone());
     }
