@@ -6,6 +6,7 @@ use std::f32::consts::SQRT_2;
 
 /// The stamp at falling resolutions. Each texel holds value times coverage and coverage, so
 /// that both can be averaged and interpolated.
+#[derive(Default)]
 pub(super) struct Sprite {
     levels: Vec<(usize, Vec<[f32; 2]>)>,
     /// Left, right, top and bottom of what is covered, measured from the center.
@@ -88,6 +89,7 @@ struct Entry {
     x: f32,
     y: f32,
 }
+#[derive(Default)]
 pub(super) struct Layout {
     sprite: Sprite,
     pieces: Vec<Piece>,
