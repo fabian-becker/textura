@@ -971,7 +971,8 @@ impl<'a> Parser<'a> {
             return Err("nested too deep; use more variables".into());
         }
         let mut value = self.primary(depth)?;
-        if self.eat(".") {
+        // A channel of a surface can be a pattern, whose units have properties again.
+        while self.eat(".") {
             value = Value::Field(self.part(value)?);
         }
         loop {

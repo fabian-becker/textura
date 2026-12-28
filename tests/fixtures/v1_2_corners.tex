@@ -17,5 +17,7 @@ grid = bricks(6, 3, 0.1, 0.1)
 
 albedo = surface(albedo=mix("#884422", "#d0d8e0", scatter), height=return / fn, roughness=(pi).distance)
 hexagons = albedo
-pbr(layer(albedo, surface(albedo=grid.id, height=at.distance * 0.4), grid), ao=1 - hexagons.height,
-    strength=0.03)
+disc = surface(albedo=1, height=grid, roughness=return)
+chained = disc.height.id * 0.6 + disc.roughness.distance * 0.4  // a property of a channel
+other = surface(albedo=chained, height=at.distance * 0.4, metallic=disc.roughness.id)
+pbr(layer(albedo, other, grid), ao=1 - hexagons.height, strength=0.03)
