@@ -1,0 +1,21 @@
+// Perforated steel sheet in chipped safety paint. The holes are cut out with opacity.
+seed = 23
+sheet = preset("steel")
+hole = rotate(dots(5, 5, 0.34, 0.04), 1, 1)
+rim = rotate(dots(5, 5, 0.44, 0.10), 1, 1) - hole
+grit = fbm(34, 4)
+marks = clamp(scratches(9, 0.03, 12) + scratches(8, 0.022, -50) + scratches(6, 0.02, 80))
+
+// Paint chips off the raised rims first, then along scratches; rust follows the chips.
+wear = fbm(6, 5) + rim * 0.22 + marks * 0.12 + (grit - 0.5) * 0.22
+bare = smoothstep(0.60, 0.63, wear)
+rust = smoothstep(0.55, 0.62, wear) * smoothstep(0.42, 0.58, fbm(4, 5))
+h = 0.45 + rim * 0.3 - hole * 0.3
+steel = surface(albedo=sheet.albedo * (0.95 + marks * 0.3), height=h + sheet.height * 0.1,
+                roughness=sheet.roughness + 0.06, metallic=1)
+oxide = surface(albedo=ramp(grit, 0.3, "#3b1d12", 0.5, "#74391d", 0.72, "#a9602f"),
+                height=h + grit * 0.12, roughness=0.92)
+paint = surface(albedo=mix("#c98a12", "#f0b429", fbm(5, 4)) * ramp(grit, 0.2, 0.86, 0.8, 1.06),
+                height=h + 0.12 + grit * 0.02, roughness=0.36 + grit * 0.22)
+plate = layer(paint, layer(steel, oxide, rust), bare)
+pbr(plate, opacity=1 - hole, cutout=0.5, strength=0.02)

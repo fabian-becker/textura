@@ -1,0 +1,23 @@
+// Cooling lava: basalt plates drift apart over a melt that is hot in some rifts only.
+seed = 29
+drift = (fbm(5, 5) - 0.5) * 0.13
+sway = warp(drift, 0.37, 0.61)
+plates = voronoi(4, drift, sway)
+cracks = voronoi(11, sway, drift)
+ash = fbm(30, 5)
+rope = wave(0, 0, warp(fbm(9, 3), plates.id * 7, plates.id * 3) * 5)  // folds, new on each plate
+clinker = warp(fbm(14, 6), plates.id * 5, plates.id * 9)
+
+// Rifts between plates, hairline cracks across some of them.
+flow = smoothstep(0.36, 0.66, fbm(3, 4))
+rift = 1 - smoothstep(0.01, 0.20, plates + (ash - 0.5) * 0.12)
+hair = 1 - smoothstep(0.0, 0.06, cracks + (ash - 0.5) * 0.05)
+heat = clamp(rift * (0.45 + flow * 0.65) + hair * flow * 0.5)
+crust = 1 - smoothstep(0.10, 0.45, max(rift, hair * 0.6))
+
+h = crust * (0.34 + plates.id * 0.12 + clinker * 0.30 + rope * 0.12) + ash * 0.10
+rock = ramp(clinker, 0.28, "#0f0d0d", 0.5, "#2b2626", 0.72, "#5d5450") * (0.75 + plates.id * 0.45 + rope * 0.15)
+pbr(albedo=mix("#1c0a07", rock, crust), height=h,
+    roughness=ramp(clinker, 0.3, 0.55, 0.7, 0.95),
+    emission=ramp(heat, 0.08, "#000000", 0.3, "#4a0802", 0.55, "#c22e06", 0.8, "#ff7d14", 1, "#ffcf6b"),
+    emission_strength=2.5, ao=occlusion(h, 0.03, 0.06), strength=0.035)

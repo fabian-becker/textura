@@ -901,54 +901,95 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         ("threshold", "threshold(0.5, fbm(6, 5))"),
     ];
 
+    const EXAMPLES: &[&str] = &[
+        "brick",
+        "old_brick",
+        "foundry",
+        "marble",
+        "paint",
+        "pavers",
+        "rust",
+        "slate",
+        "lava",
+        "grate",
+    ];
+
+    #[test]
+    fn every_example_renders_and_is_in_the_gallery() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files: Vec<String> = std::fs::read_dir(root.join("examples"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter_map(|file| file.strip_suffix(".tex").map(str::to_owned))
+            .collect();
+        files.sort_unstable();
+        let mut listed = EXAMPLES.to_vec();
+        listed.sort_unstable();
+        assert_eq!(files, listed);
+        let readme = include_str!("../README.md");
+        for name in EXAMPLES {
+            assert!(
+                readme.contains(&format!("href=\"examples/{name}.tex\"")),
+                "{name}"
+            );
+            assert!(
+                readme.contains(&format!("docs/gallery/{name}.png")),
+                "{name}"
+            );
+            // The published crate leaves the images out.
+            let gallery = root.join("docs/gallery");
+            assert!(
+                !gallery.exists() || gallery.join(format!("{name}.png")).is_file(),
+                "{name}"
+            );
+            let src = std::fs::read_to_string(root.join(format!("examples/{name}.tex"))).unwrap();
+            let program = crate::lang::compile(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
+            crate::render::bake(&program, 32).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+
     /// Regenerates the README images at 2x: `cargo test --release -- --ignored docs_images`.
+    /// ONLY="lava noise" in the environment limits it to the images of these names.
     #[test]
     #[ignore]
     fn docs_images() {
+        let only = std::env::var("ONLY").ok();
+        let wanted = |name: &str| {
+            only.as_ref()
+                .is_none_or(|names| names.split_whitespace().any(|n| n == name))
+        };
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let program = crate::lang::compile(ICON_MATERIAL).unwrap();
-        let maps = crate::render::bake(&program, 1024).unwrap();
-        std::fs::write(
-            root.join("target/icon-sphere.png"),
-            icon_sphere(&maps, 528).unwrap(),
-        )
-        .unwrap();
+        let write = |path: String, png: Vec<u8>| std::fs::write(root.join(path), png).unwrap();
+        let bake = |src: &str, size| {
+            crate::render::bake(&crate::lang::compile(src).unwrap(), size).unwrap()
+        };
         std::fs::create_dir_all(root.join("docs/gallery")).unwrap();
         std::fs::create_dir_all(root.join("docs/functions")).unwrap();
-        for (name, field) in FUNCTIONS {
-            let src = format!("seed = 7\npbr(albedo={field})");
-            let maps = crate::render::bake(&crate::lang::compile(&src).unwrap(), 192).unwrap();
-            let data: Vec<u8> = maps.pixels.iter().flat_map(|p| p.albedo).collect();
-            let file = File::create(root.join(format!("docs/functions/{name}.png"))).unwrap();
-            encode_png(
-                file,
-                192,
-                192,
-                png::ColorType::Rgb,
-                png::BitDepth::Eight,
-                &data,
-            )
-            .unwrap();
-        }
-        for name in [
-            "brick",
-            "old_brick",
-            "foundry",
-            "marble",
-            "paint",
-            "pavers",
-            "rust",
-            "slate",
-        ] {
-            let src = std::fs::read_to_string(root.join(format!("examples/{name}.tex"))).unwrap();
-            let program = crate::lang::compile(&src).unwrap();
-            let maps = crate::render::bake(&program, 1024).unwrap();
-            let card = sphere_card(&maps, 400).unwrap();
-            std::fs::write(root.join(format!("docs/gallery/{name}.png")), card).unwrap();
-            if ["brick", "old_brick", "foundry", "slate"].contains(&name) {
-                let sheet = contact_sheet(&maps, 2).unwrap();
-                std::fs::write(root.join(format!("docs/{name}.png")), sheet).unwrap();
+        std::thread::scope(|scope| {
+            if wanted("icon") {
+                let icon = icon_sphere(&bake(ICON_MATERIAL, 1024), 528).unwrap();
+                write("target/icon-sphere.png".into(), icon);
             }
-        }
+            for (name, field) in FUNCTIONS.iter().filter(|f| wanted(f.0)) {
+                let maps = bake(&format!("seed = 7\npbr(albedo={field})"), 192);
+                let data: Vec<u8> = maps.pixels.iter().flat_map(|p| p.albedo).collect();
+                let (color, depth) = (png::ColorType::Rgb, png::BitDepth::Eight);
+                let mut image = Vec::new();
+                encode_png(&mut image, 192, 192, color, depth, &data).unwrap();
+                write(format!("docs/functions/{name}.png"), image);
+            }
+            for name in EXAMPLES.iter().filter(|name| wanted(name)) {
+                scope.spawn(move || {
+                    let src = root.join(format!("examples/{name}.tex"));
+                    let maps = bake(&std::fs::read_to_string(src).unwrap(), 1024);
+                    let card = sphere_card(&maps, 400).unwrap();
+                    write(format!("docs/gallery/{name}.png"), card);
+                    if ["brick", "old_brick", "foundry", "slate"].contains(name) {
+                        let sheet = contact_sheet(&maps, 2).unwrap();
+                        write(format!("docs/{name}.png"), sheet);
+                    }
+                });
+            }
+        });
     }
 }

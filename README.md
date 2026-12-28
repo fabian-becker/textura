@@ -15,7 +15,7 @@
 
 **Seamless PBR textures from a few lines of code.** Textura is a CPU-only Rust CLI
 and stdio MCP server: a material is a small program, rendered in a single call into
-albedo, normal, height, roughness, metallic and optional AO maps. It needs no GPU,
+albedo, normal, height, roughness, metallic and optional AO, emission and opacity maps. It needs no GPU,
 Godot, Python or background service at runtime.
 
 ```text
@@ -54,6 +54,10 @@ your own.
     <td align="center"><a href="examples/paint.tex"><img src="docs/gallery/paint.png" width="170" alt="Worn enamel over brushed metal" title="Worn enamel over brushed metal"></a><br><b>paint</b></td>
     <td align="center"><a href="examples/pavers.tex"><img src="docs/gallery/pavers.png" width="170" alt="Eroded aggregate pavers" title="Eroded aggregate pavers"></a><br><b>pavers</b></td>
     <td align="center"><a href="examples/old_brick.tex"><img src="docs/gallery/old_brick.png" width="170" alt="Old hand-made brick" title="Old hand-made brick"></a><br><b>old_brick</b></td>
+  </tr>
+  <tr>
+    <td align="center"><a href="examples/lava.tex"><img src="docs/gallery/lava.png" width="170" alt="Cooling lava with a glowing emission map" title="Cooling lava with a glowing emission map"></a><br><b>lava</b></td>
+    <td align="center"><a href="examples/grate.tex"><img src="docs/gallery/grate.png" width="170" alt="Perforated painted steel with an opacity cutout" title="Perforated painted steel with an opacity cutout"></a><br><b>grate</b></td>
   </tr>
 </table>
 
@@ -239,6 +243,12 @@ Set `ao=...` on the final `pbr` (not `surface`) to export an AO map and modulate
 ambient lighting in the preview. The albedo stays unshaded. Without `ao`, the output
 is the original five maps.
 
+`emission=color` adds a glow map, with `emission_strength=3` on `pbr` as its brightness in
+the engine. `opacity=field` adds an opacity map and the alpha channel of the albedo. It
+blends by default; `cutout=0.5` on `pbr` cuts hard-edged holes. Both belong to a surface
+like the other channels, so `layer` mixes them, or go last: `pbr(s, opacity=holes)`. See
+[`lava.tex`](examples/lava.tex) and [`grate.tex`](examples/grate.tex).
+
 ### One mask, four channels
 
 ```text
@@ -265,7 +275,8 @@ repository root (the example uses a small real Sculta export):
 textura eval examples/foundry.tex --size 1024 --out panel-v1 --target godot --mesh tests/fixtures/panel.glb --slot panel
 ```
 
-All targets retain the source, preview, individual maps and optional AO.
+All targets retain the source, preview and individual maps. Emission, its strength and
+transparency (blended or cut out) carry over into `material.tres` and `textured.glb`.
 
 | Option | Additional output |
 |---|---|
@@ -275,8 +286,8 @@ All targets retain the source, preview, individual maps and optional AO.
 | `--mesh path.glb` | `orm.png` and `textured.glb` with embedded albedo, OpenGL normal and ORM textures, regardless of target. |
 | `--slot name` | Only replace primitives using this exact **material name**, not the mesh or node name. Requires `--mesh`. |
 
-For Godot, copy `material.tres`, `albedo.png`, `normal.png` and `orm.png` together
-anywhere inside the project, then assign the resource to a mesh. Alternatively, drop
+For Godot, copy `material.tres`, `albedo.png`, `normal.png`, `orm.png` and, if present,
+`emission.png` together anywhere inside the project, then assign the resource to a mesh. Alternatively, drop
 **only** `textured.glb` into the project. Height stays separate: neither output
 enables parallax or displacement. The preview shows the material, not the supplied
 geometry.
@@ -287,7 +298,7 @@ geometry.
    [panel.sculta](examples/panel.sculta). Export as a binary glTF 2.0 file.
 2. Run Textura last, because Sculta's re-export can discard PBR maps. Textura doesn't
    invoke Sculta or modify the input. It replaces the **whole** material on all
-   selected primitives with one opaque PBR material; omit `--slot` to select
+   selected primitives with one PBR material; omit `--slot` to select
    everything. Unselected materials and the original UVs are retained.
 3. Use a self-contained GLB with one embedded BIN buffer (≤256 MiB) and
    `TEXCOORD_0` on selected primitives. External images, missing UVs and unmatched
@@ -328,15 +339,17 @@ godot --headless --path target/godot-test --script res://check.gd
 
 | File | Encoding |
 |---|---|
-| albedo.png | RGB8; use as sRGB color |
+| albedo.png | RGB8, or RGBA8 with the opacity as alpha; use as sRGB color |
 | normal.png | RGB8 tangent-space, OpenGL +Y, wrapped central differences |
 | height.png | Grayscale 16-bit, white is high |
 | ao.png | Optional grayscale 8-bit ambient visibility |
+| emission.png | Optional RGB8; use as sRGB color |
+| opacity.png | Optional grayscale 8-bit, white is solid |
 | roughness.png, metallic.png | Grayscale 8-bit, white is rough / metallic |
 | preview.png | Captioned contact sheet |
 | material.tex | Input source for further edits |
 
-Treat all maps except albedo as non-color data. Textura does not import graphs from
+Treat all maps except albedo and emission as non-color data. Textura does not import graphs from
 other texture editors.
 
 ## License
