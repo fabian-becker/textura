@@ -57,12 +57,17 @@ at export.
 - pbr(albedo=color, height=0, roughness=0.5, metallic=0, strength=0.01).
   Only albedo is required. Strength scales normals, not height, in 0..1.
 - Optional ao=occlusion(h, 0.03, 0.02) on pbr writes ao.png. White is open.
+- Optional emission=color writes emission.png. emission_strength=1 (0..100) on pbr is the
+  brightness engines multiply it by; keep the color itself dark where nothing glows.
+- Optional opacity=field (1 solid, 0 clear) writes opacity.png and adds it to albedo.png as
+  alpha. Engines blend it; cutout=0.5 on pbr makes hard-edged holes instead (grates, leaves).
 - Optional preview_tint="#RRGGBB" on pbr multiplies the lit preview panels by an engine
   material color. The exported maps, the channel panels and material.tres stay untinted.
-- surface(...) takes the same named channels except strength, ao and preview_tint. Read s.albedo,
-  s.height, s.roughness, s.metallic. layer(base, coat, mask) mixes all four
-  channels (0 base, 1 coat). Nest layers or name them. Finish with pbr(s)
-  or pbr(s, strength=0.02). Normals derive from the final height.
+- surface(...) takes the channels albedo, height, roughness, metallic, emission and opacity.
+  Read them back as s.albedo, s.height and so on. layer(base, coat, mask) mixes all of
+  them (0 base, 1 coat). Nest layers or name them. surface(s, roughness=0.9) copies s with
+  other values for some channels. Finish with pbr(s), pbr(s, strength=0.02) or
+  pbr(s, opacity=holes). Normals derive from the final height.
 - preset("steel"), preset("rust"), preset("concrete") return surfaces.
 - noise(scale), fbm(scale, octaves): integer scale 1..4096, octaves 1..10.
 - directional_noise(xCells,yCells): independent counts 1..4096. Try (5,128)
@@ -95,14 +100,15 @@ at export.
   palettes, and as levels: ramp(x, 0.3, 0, 0.7, 1) stretches contrast.
 - mix(a,b,mask), smoothstep(low,high,x) with low < high, threshold(cut,x)
   (1 if x >= cut), min(a,b), max(a,b), abs(x), clamp(x). Mix clamps its scalar mask.
-- Preview: lit sphere and lit 2x2 repeat, then captioned albedo, normal, height,
-  roughness, metallic and optional AO. Constant channels print their value. AO darkens
-  only the soft light, as in engines.
+- Preview: lit sphere and lit 2x2 repeat, then every map with a caption. Constant channels
+  print their value. AO darkens only the soft light, as in engines. Emission glows, and
+  transparent areas show a checker behind the lit panels.
 - Maps: albedo.png RGB8 sRGB; normal.png RGB8 tangent-space OpenGL +Y; height.png
-grayscale 16-bit, white high; roughness.png, metallic.png and optional ao.png
-grayscale 8-bit; preview.png; material.tex, the input source. All but albedo are
-non-color data.
+grayscale 16-bit, white high; roughness.png, metallic.png and optional ao.png and
+opacity.png grayscale 8-bit; optional emission.png RGB8 sRGB; preview.png; material.tex,
+the input source. All but albedo and emission are non-color data.
 - MCP eval/export: give out a new folder name. target "orm" adds orm.png
-  (R=AO, G=roughness, B=metallic); "godot" also adds material.tres. To produce
+  (R=AO, G=roughness, B=metallic); "godot" also adds material.tres. Emission, alpha and
+  cutout are set up in material.tres and textured.glb. To produce
   textured.glb, set mesh to a UV-mapped Sculta GLB filename under the MCP root.
   Set slot to an exact material name or omit it to replace all materials.

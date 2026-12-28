@@ -31,13 +31,14 @@ Use - to read from stdin. Size: {}..{}. Existing directories are never overwritt
     )
 }
 
+/// The preview image and the names of all optional files that were written.
 fn evaluate(
     program: &lang::Program,
     src: &str,
     size: usize,
     out: Option<&Path>,
     options: export::Options,
-) -> Result<Vec<u8>, String> {
+) -> Result<(Vec<u8>, Vec<&'static str>), String> {
     if !(export::MIN_SIZE..=export::MAX_SIZE).contains(&size) {
         return Err(format!(
             "expected size {}..{}",
@@ -53,12 +54,13 @@ fn evaluate(
     let bundle = options.prepare(out.is_some())?;
     let maps = render::bake(program, size)?;
     let preview = export::preview(&maps).map_err(|e| e.to_string())?;
+    let mut extra = Vec::new();
     if let Some(dir) = out {
         fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        export::save(&maps, src, dir, &preview, bundle)
+        extra = export::save(&maps, src, dir, &preview, bundle)
             .map_err(|e| format!("{e}; incomplete output in {}", dir.display()))?;
     }
-    Ok(preview)
+    Ok((preview, extra))
 }
 
 fn run() -> Result<(), String> {

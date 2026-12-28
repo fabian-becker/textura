@@ -171,10 +171,6 @@ fn render(
         mesh,
         slot,
     };
-    let extra: String = export::extra_outputs(options.target, options.mesh.is_some())
-        .into_iter()
-        .map(|name| format!(", {name}"))
-        .collect();
     let destination = if let Some(name) = out {
         if name.is_empty()
             || name.len() > MAX_OUT_NAME
@@ -191,10 +187,13 @@ fn render(
         None
     };
     let program = lang::compile(src)?;
-    let image = evaluate(&program, src, size, destination.as_deref(), options)?;
+    let (image, extra) = evaluate(&program, src, size, destination.as_deref(), options)?;
     let location = destination.map_or_else(
         || "preview only".into(),
-        |dir| format!("maps and source{extra}: {}", dir.display()),
+        |dir| {
+            let extra: String = extra.iter().map(|name| format!(", {name}")).collect();
+            format!("maps and source{extra}: {}", dir.display())
+        },
     );
     Ok(vec![
         ContentBlock::text(format!(
@@ -209,7 +208,7 @@ fn render(
 #[tool_router]
 impl Textura {
     #[tool(
-        description = "Render a complete tileable PBR material and return an inline contact sheet. Optional out writes five PNG maps, optional AO, source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax and a recipe for convincing materials."
+        description = "Render a complete tileable PBR material and return an inline contact sheet. Optional out writes the PNG maps (AO, emission and opacity only when used), source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax and a recipe for convincing materials."
     )]
     async fn eval(&self, Parameters(req): Parameters<Eval>) -> CallToolResult {
         self.run(move |session, root| {

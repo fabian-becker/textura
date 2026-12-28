@@ -113,6 +113,20 @@ struct Surface {
     height: Id,
     roughness: Id,
     metallic: Id,
+    // Left out unless a program asks for them, and so are their maps.
+    emission: Option<Id>,
+    opacity: Option<Id>,
+}
+/// What an absent optional channel stands for when it is read or mixed with a present one.
+const NO_EMISSION: Op = Op::Color([0.0; 3]);
+const OPAQUE: Op = Op::Number(1.0);
+
+/// How engines use the alpha channel that comes with an opacity map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Alpha {
+    Blend,
+    /// Hard edge: opaque from this opacity upwards, invisible below it.
+    Cutout(f32),
 }
 
 pub struct Program {
@@ -126,6 +140,9 @@ pub struct Program {
     pub metallic: Id,
     pub strength: f32,
     pub ao: Option<Id>,
+    /// Color and the brightness engines multiply it by.
+    pub emission: Option<(Id, f32)>,
+    pub opacity: Option<(Id, Alpha)>,
     /// Engine material color multiplied into the preview only, never into the maps.
     pub preview_tint: Option<Rgb>,
 }
@@ -136,7 +153,24 @@ struct Finish {
     strength: Option<f32>,
     ao: Option<Id>,
     preview_tint: Option<Rgb>,
+    emission_strength: Option<f32>,
+    cutout: Option<f32>,
 }
+const CHANNELS: [&str; 6] = [
+    "albedo",
+    "height",
+    "roughness",
+    "metallic",
+    "emission",
+    "opacity",
+];
+const FINISH: [&str; 5] = [
+    "strength",
+    "ao",
+    "preview_tint",
+    "emission_strength",
+    "cutout",
+];
 
 struct Parser<'a> {
     tokens: Vec<(&'a str, usize)>,
@@ -217,6 +251,13 @@ impl<'a> Parser<'a> {
         } else {
             Err(format!("expected '{t}', got '{got}'"))
         }
+    }
+    /// After an argument: true at a comma, false at the closing parenthesis.
+    fn another(&mut self) -> Result<bool> {
+        if self.eat(")") {
+            return Ok(false);
+        }
+        self.expect(",").map(|()| true)
     }
     fn push(&mut self, op: Op) -> Result<Id> {
         self.push_at(op, None)
@@ -331,21 +372,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.expect("(")?;
-        let (surface, finish) =
-            if self.surface_start() && self.tokens.get(self.pos + 1).map(|p| p.0) != Some("=") {
-                let surface = self.surface(0)?;
-                let mut finish = Finish::default();
-                while self.eat(",") {
-                    let name = self.take()?;
-                    self.expect("=")?;
-                    let i = self.expr(0, 0)?;
-                    self.finish(&mut finish, name, i)?;
-                }
-                self.expect(")")?;
-                (surface, finish)
-            } else {
-                self.channels(true)?
-            };
+        let (surface, finish) = self.channels(true, 0)?;
         if !self.peek().is_empty() {
             return Err("unexpected content after pbr(...)".into());
         }
@@ -358,7 +385,15 @@ impl<'a> Parser<'a> {
             height,
             roughness,
             metallic,
+            emission,
+            opacity,
         } = surface;
+        if finish.emission_strength.is_some() && emission.is_none() {
+            return Err("emission_strength needs an emission=... channel".into());
+        }
+        if finish.cutout.is_some() && opacity.is_none() {
+            return Err("cutout needs an opacity=... channel".into());
+        }
         Ok(Program {
             nodes: std::mem::take(&mut self.nodes),
             uvs: std::mem::take(&mut self.uvs),
@@ -369,6 +404,8 @@ impl<'a> Parser<'a> {
             metallic,
             strength,
             ao: finish.ao,
+            emission: emission.map(|color| (color, finish.emission_strength.unwrap_or(1.0))),
+            opacity: opacity.map(|mask| (mask, finish.cutout.map_or(Alpha::Blend, Alpha::Cutout))),
             preview_tint: finish.preview_tint,
         })
     }
@@ -381,6 +418,20 @@ impl<'a> Parser<'a> {
                     return Err("preview_tint must be a \"#RRGGBB\" color".into());
                 };
                 finish.preview_tint = Some(tint)
+            }
+            "emission_strength" if finish.emission_strength.is_none() => {
+                let strength = self.constant(i)?;
+                if !(0.0..=100.0).contains(&strength) {
+                    return Err("emission_strength must be 0..100".into());
+                }
+                finish.emission_strength = Some(strength)
+            }
+            "cutout" if finish.cutout.is_none() => {
+                let cut = self.constant(i)?;
+                if cut <= 0.0 || cut > 1.0 {
+                    return Err("cutout must be above 0 and at most 1; try 0.5".into());
+                }
+                finish.cutout = Some(cut)
             }
             _ => return Err(format!("invalid or duplicate pbr option '{name}'")),
         }
@@ -399,7 +450,7 @@ impl<'a> Parser<'a> {
         match self.take()? {
             "surface" => {
                 self.expect("(")?;
-                Ok(self.channels(false)?.0)
+                Ok(self.channels(false, depth + 1)?.0)
             }
             "preset" => {
                 self.expect("(")?;
@@ -422,6 +473,8 @@ impl<'a> Parser<'a> {
                     height: blend(a.height, b.height)?,
                     roughness: blend(a.roughness, b.roughness)?,
                     metallic: blend(a.metallic, b.metallic)?,
+                    emission: self.blend_optional(a.emission, b.emission, NO_EMISSION, t)?,
+                    opacity: self.blend_optional(a.opacity, b.opacity, OPAQUE, t)?,
                 })
             }
             name => self
@@ -430,6 +483,22 @@ impl<'a> Parser<'a> {
                 .copied()
                 .ok_or_else(|| format!("expected surface, got '{name}'")),
         }
+    }
+    fn blend_optional(
+        &mut self,
+        a: Option<Id>,
+        b: Option<Id>,
+        absent: Op,
+        mask: Id,
+    ) -> Result<Option<Id>> {
+        if a.is_none() && b.is_none() {
+            return Ok(None);
+        }
+        let (a, b) = (self.or_absent(a, absent)?, self.or_absent(b, absent)?);
+        self.push(Op::Mix(a, b, mask)).map(Some)
+    }
+    fn or_absent(&mut self, channel: Option<Id>, absent: Op) -> Result<Id> {
+        channel.map_or_else(|| self.push(absent), Ok)
     }
     // Each preset expands to the same field graph as a hand-written surface.
     fn preset(&mut self, name: &str) -> Result<Surface> {
@@ -494,17 +563,30 @@ impl<'a> Parser<'a> {
             height: range(p.base, p.relief)?,
             roughness: range(p.rough, p.variation)?,
             metallic: self.push(Op::Number(p.metal))?,
+            emission: None,
+            opacity: None,
         })
     }
-    fn channels(&mut self, final_output: bool) -> Result<(Surface, Finish)> {
+    /// The rest of `surface(` or `pbr(`: named channels, or a surface and the channels to
+    /// replace in it. Only `pbr` also takes the finishing options.
+    fn channels(&mut self, final_output: bool, depth: u8) -> Result<(Surface, Finish)> {
         let mut channels = HashMap::new();
         let mut finish = Finish::default();
-        loop {
+        let named = self.tokens.get(self.pos + 1).map(|t| t.0) == Some("=");
+        let base = if self.surface_start() && !named {
+            Some(self.surface(depth)?)
+        } else {
+            None
+        };
+        let mut more = base.is_none() || self.another()?;
+        while more {
             let name = self.take()?;
-            let option = final_output && matches!(name, "strength" | "ao" | "preview_tint");
-            if !option && !matches!(name, "albedo" | "height" | "roughness" | "metallic") {
+            let option = final_output && FINISH.contains(&name);
+            if !option && !CHANNELS.contains(&name) {
                 return Err(format!(
-                    "invalid channel '{name}' (strength, ao and preview_tint belong on pbr)"
+                    "invalid channel '{name}': use {}; only pbr takes {}",
+                    CHANNELS.join(", "),
+                    FINISH.join(", ")
                 ));
             }
             self.expect("=")?;
@@ -512,30 +594,41 @@ impl<'a> Parser<'a> {
             if option {
                 self.finish(&mut finish, name, value)?;
             } else {
-                if name != "albedo" {
+                if !matches!(name, "albedo" | "emission") {
                     self.scalar(value)?;
                 }
                 if channels.insert(name, value).is_some() {
                     return Err(format!("duplicate channel '{name}'"));
                 }
             }
-            if self.eat(")") {
-                break;
-            }
-            self.expect(",")?;
+            more = self.another()?;
         }
-        let albedo = *channels.get("albedo").ok_or("surface needs albedo")?;
-        let zero = self.push(Op::Number(0.0))?;
-        let half = self.push(Op::Number(0.5))?;
-        Ok((
-            Surface {
-                albedo,
-                height: *channels.get("height").unwrap_or(&zero),
-                roughness: *channels.get("roughness").unwrap_or(&half),
-                metallic: *channels.get("metallic").unwrap_or(&zero),
-            },
-            finish,
-        ))
+        let base = match base {
+            Some(surface) => surface,
+            None => {
+                let albedo = *channels.get("albedo").ok_or("surface needs albedo")?;
+                let zero = self.push(Op::Number(0.0))?;
+                let half = self.push(Op::Number(0.5))?;
+                Surface {
+                    albedo,
+                    height: zero,
+                    roughness: half,
+                    metallic: zero,
+                    emission: None,
+                    opacity: None,
+                }
+            }
+        };
+        let channel = |name: &str| channels.get(name).copied();
+        let surface = Surface {
+            albedo: channel("albedo").unwrap_or(base.albedo),
+            height: channel("height").unwrap_or(base.height),
+            roughness: channel("roughness").unwrap_or(base.roughness),
+            metallic: channel("metallic").unwrap_or(base.metallic),
+            emission: channel("emission").or(base.emission),
+            opacity: channel("opacity").or(base.opacity),
+        };
+        Ok((surface, finish))
     }
     fn expr(&mut self, min: u8, depth: u8) -> Result<Id> {
         if depth > 48 {
@@ -575,10 +668,9 @@ impl<'a> Parser<'a> {
             if !self.eat(")") {
                 loop {
                     args.push(self.expr(0, depth + 1)?);
-                    if self.eat(")") {
+                    if !self.another()? {
                         break;
                     }
-                    self.expect(",")?;
                 }
             }
             self.call(t, &args)?
@@ -589,6 +681,8 @@ impl<'a> Parser<'a> {
                 "height" => s.height,
                 "roughness" => s.roughness,
                 "metallic" => s.metallic,
+                "emission" => self.or_absent(s.emission, NO_EMISSION)?,
+                "opacity" => self.or_absent(s.opacity, OPAQUE)?,
                 field => return Err(format!("unknown surface channel '{field}'")),
             }
         } else {

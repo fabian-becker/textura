@@ -153,6 +153,83 @@ fn texture_sculta_and_preserve_unselected_geometry() {
     }
 }
 
+/// The bytes of the image a texture binding of the last material points at.
+fn embedded<'a>(doc: &Value, data: &'a [u8], binding: &Value) -> &'a [u8] {
+    let texture = &doc["textures"][binding["index"].as_u64().unwrap() as usize];
+    let image = &doc["images"][texture["source"].as_u64().unwrap() as usize];
+    let view = &doc["bufferViews"][image["bufferView"].as_u64().unwrap() as usize];
+    let [offset, len] = ["byteOffset", "byteLength"].map(|k| view[k].as_u64().unwrap() as usize);
+    &data[offset..offset + len]
+}
+
+#[test]
+fn emission_and_opacity_reach_godot_and_glb() {
+    let tmp = Scratch::new("channels");
+    fs::write(tmp.path().join("panel.glb"), PANEL).unwrap();
+    let args = ["--target", "godot", "--mesh", "panel.glb"];
+    let bake = |channels: &str, name: &str| {
+        let src = format!("m = checker(4, 4) pbr(albedo=\"#804020\", {channels})");
+        let run = eval(tmp.path(), &src, name, &args);
+        let message = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{message}");
+        let dir = tmp.path().join(name);
+        let tres = fs::read_to_string(dir.join("material.tres")).unwrap();
+        let bytes = fs::read(dir.join("textured.glb")).unwrap();
+        let (doc, data) = glb(&bytes);
+        let material = doc["materials"].as_array().unwrap().last().unwrap().clone();
+        let base = &material["pbrMetallicRoughness"]["baseColorTexture"];
+        assert_eq!(
+            embedded(&doc, data, base),
+            fs::read(dir.join("albedo.png")).unwrap()
+        );
+        let glow = dir.join("emission.png");
+        assert_eq!(glow.exists(), !material["emissiveTexture"].is_null());
+        if glow.exists() {
+            let image = embedded(&doc, data, &material["emissiveTexture"]);
+            assert_eq!(image, fs::read(glow).unwrap());
+        }
+        (dir, tres, material, doc["extensionsUsed"].clone())
+    };
+
+    // Neither channel: no file, no alpha and nothing about them in the engine materials.
+    let (dir, tres, material, extensions) = bake("roughness=0.4", "plain");
+    assert!(!dir.join("opacity.png").exists());
+    assert_eq!(png(&dir, "albedo.png").len(), 32 * 32 * 3);
+    assert!(!tres.contains("transparency") && !tres.contains("emission"));
+    assert!(material["alphaMode"].is_null() && extensions.is_null());
+
+    // Emission at the default strength needs no extension; opacity blends by default.
+    let (dir, tres, material, extensions) =
+        bake("emission=m * \"#ff8000\", opacity=m*0.6", "blend");
+    let (albedo, opacity) = (png(&dir, "albedo.png"), png(&dir, "opacity.png"));
+    assert!(opacity.contains(&0) && opacity.contains(&153));
+    for (texel, alpha) in albedo.as_chunks::<4>().0.iter().zip(&opacity) {
+        assert_eq!(texel, &[128, 64, 32, *alpha]);
+    }
+    assert!(png(&dir, "emission.png").starts_with(&[0, 0, 0]));
+    assert!(tres.contains("load_steps=5") && tres.contains("path=\"emission.png\""));
+    assert!(tres.contains("\ntransparency = 1\n") && !tres.contains("scissor"));
+    assert!(tres.contains("emission_enabled = true\nemission_energy_multiplier = 1.0\n"));
+    assert!(tres.contains("emission_texture = ExtResource(\"4_emission\")"));
+    assert_eq!(material["alphaMode"], "BLEND");
+    assert_eq!(material["emissiveFactor"], json!([1, 1, 1]));
+    assert!(extensions.is_null() && material["extensions"].is_null());
+
+    // Both options.
+    let (_, tres, material, extensions) = bake(
+        "emission=m, emission_strength=2.3, opacity=m, cutout=0.3",
+        "cut",
+    );
+    assert!(tres.contains("transparency = 2\nalpha_scissor_threshold = 0.3\ncull_mode = 2\n"));
+    assert!(tres.contains("emission_energy_multiplier = 2.3\n"));
+    assert_eq!(material["alphaMode"], "MASK");
+    assert_eq!(material["alphaCutoff"], 0.3);
+    assert_eq!(material["doubleSided"], true);
+    let strength = &material["extensions"]["KHR_materials_emissive_strength"];
+    assert_eq!(strength["emissiveStrength"], 2.3);
+    assert_eq!(extensions, json!(["KHR_materials_emissive_strength"]));
+}
+
 #[test]
 fn reject_invalid_handoffs_before_writing() {
     let tmp = Scratch::new("invalid");

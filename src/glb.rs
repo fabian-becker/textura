@@ -1,5 +1,6 @@
 //! Post-process Sculta's UV-unwrapped, self-contained GLB 2.0 exports.
 //! Keep the original binary prefix, scene hierarchy, accessors and UVs intact.
+use crate::{lang::Alpha, render::Maps};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -169,17 +170,42 @@ impl Model {
         Ok(index)
     }
 
-    pub fn save(mut self, out: &Path) -> Result<()> {
+    pub fn save(mut self, out: &Path, maps: &Maps) -> Result<()> {
+        // Shortest decimal form, so 0.3 does not turn into 0.30000001192092896.
+        let number = |x: f32| json!(x.to_string().parse::<f64>().unwrap());
         let mut texture =
             |file: &str| self.embed(&fs::read(out.join(file)).map_err(|e| e.to_string())?);
         let base = texture("albedo.png")?;
         let normal = texture("normal.png")?;
         let orm = texture("orm.png")?;
-        array(&mut self.doc,"materials")?.push(json!({
+        let mut material = json!({
             "name":"Textura",
             "pbrMetallicRoughness":{"baseColorTexture":{"index":base},"metallicRoughnessTexture":{"index":orm}},
             "normalTexture":{"index":normal},"occlusionTexture":{"index":orm}
-        }));
+        });
+        if let Some(strength) = maps.emission_strength {
+            material["emissiveTexture"] = json!({"index":texture("emission.png")?});
+            material["emissiveFactor"] = json!([1, 1, 1]);
+            if strength != 1.0 {
+                const NAME: &str = "KHR_materials_emissive_strength";
+                material["extensions"][NAME]["emissiveStrength"] = number(strength);
+                let used = array(&mut self.doc, "extensionsUsed")?;
+                if !used.iter().any(|name| name == NAME) {
+                    used.push(json!(NAME));
+                }
+            }
+        }
+        match maps.alpha {
+            None => {}
+            Some(Alpha::Blend) => material["alphaMode"] = json!("BLEND"),
+            // Holes also show the far side, so a cutout sheet is drawn from both sides.
+            Some(Alpha::Cutout(cut)) => {
+                material["alphaMode"] = json!("MASK");
+                material["alphaCutoff"] = number(cut);
+                material["doubleSided"] = json!(true);
+            }
+        }
+        array(&mut self.doc, "materials")?.push(material);
         self.doc["buffers"][0]["byteLength"] = json!(self.bin.len());
         let mut header = serde_json::to_vec(&self.doc).map_err(|e| e.to_string())?;
         pad(&mut header, b' ');

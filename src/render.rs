@@ -1,7 +1,7 @@
 mod filters;
 mod patterns;
 
-use crate::lang::{Filter, Op, Program, Rgb};
+use crate::lang::{Alpha, Filter, Op, Program, Rgb};
 use filters::Field;
 use patterns::{brick_coords, cells, hash, mix, noise, rectangular_noise, scratches, smooth};
 use std::{f32::consts::TAU, thread};
@@ -146,6 +146,8 @@ impl Program {
             roughness: byte(values[self.roughness][0]),
             metallic: byte(values[self.metallic][0]),
             ao: self.ao.map_or(255, |i| byte(values[i][0])),
+            emission: self.emission.map_or([0; 3], |(i, _)| values[i].map(byte)),
+            opacity: self.opacity.map_or(255, |(i, _)| byte(values[i][0])),
         }
     }
 }
@@ -164,11 +166,17 @@ pub struct Pixel {
     pub roughness: u8,
     pub metallic: u8,
     pub ao: u8,
+    pub emission: [u8; 3],
+    pub opacity: u8,
 }
 pub struct Maps {
     pub size: usize,
     pub pixels: Vec<Pixel>,
     pub has_ao: bool,
+    /// Brightness of the emission map, when the material has one.
+    pub emission_strength: Option<f32>,
+    /// Use of the opacity map, when the material has one.
+    pub alpha: Option<Alpha>,
     strength: f32,
     pub preview_tint: Option<Rgb>,
 }
@@ -238,6 +246,8 @@ pub fn bake(program: &Program, size: usize) -> Result<Maps, String> {
         program.roughness,
     ];
     roots.extend(program.ao);
+    roots.extend(program.emission.map(|(color, _)| color));
+    roots.extend(program.opacity.map(|(mask, _)| mask));
     let mut fields: Vec<Option<Field>> = (0..program.nodes.len()).map(|_| None).collect();
     let mut inputs = std::collections::BTreeSet::new();
     for i in program.plan(&roots, &fields) {
@@ -265,6 +275,8 @@ pub fn bake(program: &Program, size: usize) -> Result<Maps, String> {
         size,
         pixels,
         has_ao: program.ao.is_some(),
+        emission_strength: program.emission.map(|(_, strength)| strength),
+        alpha: program.opacity.map(|(_, alpha)| alpha),
         strength: program.strength,
         preview_tint: program.preview_tint,
     })

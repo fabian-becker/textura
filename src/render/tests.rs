@@ -1,5 +1,5 @@
 use super::*;
-use crate::lang::{CellField, compile};
+use crate::lang::{Alpha, CellField, compile};
 #[test]
 fn recipe_periodicity() {
     for src in [
@@ -146,11 +146,70 @@ fn layers_mix_all_channels_and_clamp_mask() {
                 roughness,
                 metallic,
                 ao: 255,
-                height: (height * 65535.0).round() as u16
+                height: (height * 65535.0).round() as u16,
+                emission: [0; 3],
+                opacity: 255,
             }
         );
         assert_eq!(graph.strength, 0.04);
     }
+}
+
+#[test]
+fn layers_mix_emission_and_opacity() {
+    let bake = |src: &str| bake(&compile(src).unwrap(), 16).unwrap();
+    let ends = "a = surface(albedo=0, emission=\"#ff8000\") b = surface(albedo=1, opacity=0.2)";
+    // A channel that only one side has mixes with black, or with fully opaque.
+    let m = bake(&format!("{ends} pbr(layer(a, b, 0.25), cutout=0.4)"));
+    assert_eq!(m.pixels[0].emission, [191, 96, 0]);
+    assert_eq!(m.pixels[0].opacity, byte(1.0 - 0.25 * 0.8));
+    assert_eq!(m.emission_strength, Some(1.0));
+    assert_eq!(m.alpha, Some(Alpha::Cutout(0.4)));
+    let m = bake(&format!("{ends} pbr(albedo=b.emission, height=a.opacity)"));
+    assert_eq!((m.pixels[0].albedo, m.pixels[0].height), ([0; 3], 65535));
+    assert_eq!((m.emission_strength, m.alpha), (None, None));
+}
+#[test]
+fn surfaces_can_replace_single_channels() {
+    let src = "a = surface(albedo=0.2, height=0.4, roughness=0.6, metallic=0.8, emission=1)
+        b = surface(a, roughness=a.roughness / 2, opacity=0.4)
+        pbr(b, height=1, emission_strength=3)";
+    let m = bake(&compile(src).unwrap(), 16).unwrap();
+    let expected = Pixel {
+        albedo: [51; 3],
+        height: 65535,
+        roughness: byte(0.3),
+        metallic: 204,
+        ao: 255,
+        emission: [255; 3],
+        opacity: 102,
+    };
+    assert_eq!(m.pixels[0], expected);
+    assert_eq!(m.emission_strength, Some(3.0));
+}
+#[test]
+fn emission_and_opacity_errors() {
+    for (channels, message) in [
+        ("opacity=\"#ffffff\"", "scalar"),
+        ("cutout=0.5", "opacity"),
+        ("opacity=1, cutout=0", "above 0"),
+        ("opacity=1, cutout=noise(4)", "constant"),
+        ("emission_strength=2", "emission"),
+        ("emission=1, emission_strength=101", "0..100"),
+        ("emission=1, emission=0", "duplicate"),
+        (
+            "glow=1",
+            "use albedo, height, roughness, metallic, emission",
+        ),
+    ] {
+        let error = compile(&format!("pbr(\nalbedo=1, {channels})"))
+            .err()
+            .unwrap();
+        assert!(error.contains(message), "{channels}: {error}");
+        assert!(error.starts_with("line 2: "), "{error}");
+    }
+    let nested = "a = surface(albedo=1) b = surface(a, cutout=0.5) pbr(b)";
+    assert!(compile(nested).err().unwrap().contains("only pbr takes"));
 }
 
 #[test]

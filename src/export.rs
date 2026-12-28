@@ -1,5 +1,5 @@
 use crate::{
-    lang::Rgb,
+    lang::{Alpha, Rgb},
     render::{Maps, Pixel, byte, unit},
 };
 use std::{error::Error, fs::File, io::Write, path::Path};
@@ -70,18 +70,47 @@ impl Options {
 }
 
 // Relative paths let a bundle be copied anywhere inside a Godot 4 project.
-const GODOT_MATERIAL: &str = r#"[gd_resource type="ORMMaterial3D" load_steps=4 format=3]
-
-[ext_resource type="Texture2D" path="albedo.png" id="1_base"]
-[ext_resource type="Texture2D" path="normal.png" id="2_normal"]
-[ext_resource type="Texture2D" path="orm.png" id="3_orm"]
-
-[resource]
-albedo_texture = ExtResource("1_base")
+fn godot_material(m: &Maps) -> String {
+    let mut files = vec![
+        ("albedo", "1_base"),
+        ("normal", "2_normal"),
+        ("orm", "3_orm"),
+    ];
+    let mut settings = String::new();
+    if let Some(alpha) = m.alpha {
+        // Holes also show the far side, so a cutout sheet is drawn from both sides.
+        settings += &match alpha {
+            Alpha::Blend => "transparency = 1\n".to_string(),
+            Alpha::Cutout(cut) => {
+                format!("transparency = 2\nalpha_scissor_threshold = {cut:?}\ncull_mode = 2\n")
+            }
+        };
+    }
+    settings += "albedo_texture = ExtResource(\"1_base\")
 normal_enabled = true
-normal_texture = ExtResource("2_normal")
-orm_texture = ExtResource("3_orm")
-"#;
+normal_texture = ExtResource(\"2_normal\")
+orm_texture = ExtResource(\"3_orm\")
+";
+    if let Some(strength) = m.emission_strength {
+        files.push(("emission", "4_emission"));
+        settings += &format!(
+            "emission_enabled = true
+emission_energy_multiplier = {strength:?}
+emission_texture = ExtResource(\"4_emission\")
+"
+        );
+    }
+    let steps = files.len() + 1;
+    let resources: String = files
+        .iter()
+        .map(|(name, id)| {
+            format!("[ext_resource type=\"Texture2D\" path=\"{name}.png\" id=\"{id}\"]\n")
+        })
+        .collect();
+    format!(
+        "[gd_resource type=\"ORMMaterial3D\" load_steps={steps} format=3]\n\n{resources}\n[resource]\n{settings}"
+    )
+}
 
 fn encode_png(
     output: impl Write,
@@ -116,7 +145,104 @@ fn studio(r: Rgb, rough: f32) -> Rgb {
     // Rough surfaces see a blurred studio, which tends towards its average.
     lerp(sharp, [0.36, 0.37, 0.39], rough.sqrt())
 }
-fn shade(m: &Maps, i: usize, n: Rgb) -> [u8; 3] {
+/// Stands in for the bloom an engine camera adds: emission blurred on a coarse grid.
+struct Glow {
+    cells: usize,
+    light: Vec<Rgb>,
+}
+impl Glow {
+    fn new(m: &Maps, strength: f32) -> Self {
+        let cells = m.size.min(128);
+        let cell = |x: usize| x * cells / m.size;
+        let mut sums = vec![[0.0f32; 4]; cells * cells];
+        for (i, p) in m.pixels.iter().enumerate() {
+            let sum = &mut sums[cell(i / m.size) * cells + cell(i % m.size)];
+            (0..3).for_each(|c| sum[c] += linear(p.emission[c]) * strength);
+            sum[3] += 1.0;
+        }
+        let mut light: Vec<Rgb> = sums
+            .iter()
+            .map(|s| [s[0], s[1], s[2]].map(|v| v / s[3]))
+            .collect();
+        let sigma = cells as f32 * 0.025;
+        let reach = (sigma * 3.0).ceil() as usize;
+        let weights: Vec<f32> = (0..=2 * reach)
+            .map(|k| (-0.5 * ((k as f32 - reach as f32) / sigma).powi(2)).exp())
+            .collect();
+        let total: f32 = weights.iter().sum();
+        // Wrapped and separable: along the rows, then along the columns.
+        for (along, across) in [(1, cells), (cells, 1)] {
+            let source = light.clone();
+            for line in 0..cells {
+                for x in 0..cells {
+                    let mut sum = [0.0; 3];
+                    for (k, weight) in weights.iter().enumerate() {
+                        let from = (x + k + (reach / cells + 1) * cells - reach) % cells;
+                        let value = source[line * across + from * along];
+                        (0..3).for_each(|c| sum[c] += value[c] * weight / total);
+                    }
+                    light[line * across + x * along] = sum;
+                }
+            }
+        }
+        Self { cells, light }
+    }
+    fn at(&self, i: usize, size: usize) -> Rgb {
+        let n = self.cells;
+        let place = |x: usize| {
+            let x = (x as f32 + 0.5) * n as f32 / size as f32 + n as f32 - 0.5;
+            (x as usize % n, (x as usize + 1) % n, x.fract())
+        };
+        let ((x0, x1, s), (y0, y1, t)) = (place(i % size), place(i / size));
+        let row = |y: usize, c| {
+            let (a, b) = (self.light[y * n + x0][c], self.light[y * n + x1][c]);
+            a + (b - a) * s
+        };
+        [0, 1, 2].map(|c| row(y0, c) + (row(y1, c) - row(y0, c)) * t)
+    }
+}
+/// The maps in the preview studio.
+struct Lit<'a> {
+    maps: &'a Maps,
+    glow: Option<Glow>,
+}
+impl<'a> Lit<'a> {
+    fn new(maps: &'a Maps) -> Self {
+        let glow = maps.emission_strength.map(|s| Glow::new(maps, s));
+        Self { maps, glow }
+    }
+    /// Light added by the pixel itself and by its bright surroundings.
+    fn emitted(&self, i: usize) -> Option<Rgb> {
+        let (strength, glow) = (self.maps.emission_strength?, self.glow.as_ref()?);
+        let (own, around) = (self.maps.pixels[i].emission, glow.at(i, self.maps.size));
+        let light = [0, 1, 2].map(|c| linear(own[c]) * strength + 0.5 * around[c]);
+        // Limit the brightest channel and scale the others with it: clipping them one by
+        // one would turn every strong orange into yellow.
+        let peak = light.iter().fold(0.0f32, |a, &b| a.max(b));
+        let limit = 1.6 - 0.8 * (0.8 - peak).exp();
+        Some(light.map(|v| if peak > 0.8 { v * limit / peak } else { v }))
+    }
+    /// Shaded pixel over whatever shows through it.
+    fn over(&self, i: usize, n: Rgb, behind: impl FnOnce() -> [u8; 3]) -> [u8; 3] {
+        let front = shade(self, i, n);
+        let opacity = self.maps.pixels[i].opacity as f32 / 255.0;
+        let alpha = match self.maps.alpha {
+            None => return front,
+            Some(Alpha::Blend) => opacity,
+            Some(Alpha::Cutout(cut)) => (opacity >= cut) as u8 as f32,
+        };
+        let back = behind();
+        [0, 1, 2].map(|c| {
+            let (front, back) = (front[c] as f32, back[c] as f32);
+            (back + (front - back) * alpha).round() as u8
+        })
+    }
+}
+fn linear(encoded: u8) -> f32 {
+    (encoded as f32 / 255.0).powf(2.2)
+}
+fn shade(lit: &Lit, i: usize, n: Rgb) -> [u8; 3] {
+    let m = lit.maps;
     const KEY: Rgb = [1.12, 1.07, 1.00];
     const FILL: Rgb = [0.15, 0.18, 0.23];
     let dot = |[x, y, z]: Rgb| (n[0] * x + n[1] * y + n[2] * z).max(0.0);
@@ -142,6 +268,7 @@ fn shade(m: &Maps, i: usize, n: Rgb) -> [u8; 3] {
     let power = (2.0 / rough.powi(4) - 2.0).min(500.0);
     let gloss = light * dot(unit([key[0], key[1], key[2] + 1.0])).powf(power) * (power + 8.0) / 8.0;
     let fresnel = (1.0 - facing).powi(5) * (1.0 - rough).powi(2);
+    let emitted = lit.emitted(i);
     // Linear below 0.8, then a soft shoulder instead of hard clipping.
     let tone = |x: f32| {
         if x < 0.8 {
@@ -157,19 +284,26 @@ fn shade(m: &Maps, i: usize, n: Rgb) -> [u8; 3] {
         // Occlusion blocks the large soft sources, not the direct key light.
         let soft = (fill * FILL[c] + 0.16) * ambient;
         let diffuse = base * (1.0 - metal) * (light * KEY[c] + soft);
-        byte(tone(diffuse + reflect * (gloss * KEY[c] + sky[c] * ambient)).powf(1.0 / 2.2))
+        let reflected = diffuse + reflect * (gloss * KEY[c] + sky[c] * ambient);
+        let light = emitted.map_or(reflected, |e| reflected + e[c]);
+        byte(tone(light).powf(1.0 / 2.2))
     })
 }
 // Sphere radius and centre in panel units, raised to leave room for a floor shadow.
 const SPHERE_RADIUS: f32 = 0.40;
 const SPHERE_CENTER: f32 = 0.46;
-fn backdrop(u: f32, v: f32) -> [u8; 3] {
+/// Squares behind the lit panels of materials that let them show through.
+fn checker(u: f32, v: f32) -> f32 {
+    let odd = ((u * 20.0) as i32 + (v * 20.0) as i32) % 2;
+    [1.1, 1.8][odd as usize]
+}
+fn backdrop(u: f32, v: f32, behind: f32) -> [u8; 3] {
     let (dx, dy) = (
         (u - 0.5) / 0.34,
         (v - SPHERE_CENTER - SPHERE_RADIUS - 0.025) / 0.045,
     );
     let shadow = 1.0 - 0.75 * (-(dx * dx + dy * dy) * 1.6).exp();
-    [52.0, 57.0, 67.0].map(|top: f32| byte(top * (1.0 - 0.55 * v) * shadow / 255.0))
+    [52.0, 57.0, 67.0].map(|top: f32| byte(top * (1.0 - 0.55 * v) * shadow * behind / 255.0))
 }
 /// Map pixel and bumped normal where the view ray at (x, y) meets a unit sphere.
 fn sphere_hit(m: &Maps, x: f32, y: f32) -> Option<(usize, Rgb)> {
@@ -194,14 +328,15 @@ fn sphere_hit(m: &Maps, x: f32, y: f32) -> Option<(usize, Rgb)> {
         ],
     ))
 }
-fn sphere(m: &Maps, u: f32, v: f32) -> [u8; 3] {
+fn sphere(lit: &Lit, u: f32, v: f32) -> [u8; 3] {
     let (x, y) = (
         (u - 0.5) / SPHERE_RADIUS,
         (SPHERE_CENTER - v) / SPHERE_RADIUS,
     );
-    match sphere_hit(m, x, y) {
-        Some((i, n)) => shade(m, i, n),
-        None => backdrop(u, v),
+    let behind = || backdrop(u, v, lit.maps.alpha.map_or(1.0, |_| checker(u, v)));
+    match sphere_hit(lit.maps, x, y) {
+        Some((i, n)) => lit.over(i, n, behind),
+        None => behind(),
     }
 }
 
@@ -317,8 +452,8 @@ impl Canvas {
     }
 }
 
-/// Six to seven captioned panels: a lit sphere and a lit 2×2 repeat on top, then
-/// every exported channel. Constant channels name their value instead of a ramp.
+/// Captioned panels: a lit sphere and a lit 2×2 repeat on top, then every exported
+/// channel. Constant channels name their value instead of a ramp.
 pub fn preview(m: &Maps) -> Result<Vec<u8>> {
     contact_sheet(m, 1)
 }
@@ -373,13 +508,35 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
         let (name, note) = caption("AO", constant(|p| p.ao));
         channels.push((name, note, Box::new(|i| [m.pixels[i].ao; 3])));
     }
+    if let Some(strength) = m.emission_strength {
+        let note = if strength == 1.0 {
+            String::new()
+        } else {
+            format!(" ×{strength}")
+        };
+        let color = Box::new(|i: usize| m.pixels[i].emission);
+        channels.push(("EMISSION".into(), note, color));
+    }
+    if let Some(alpha) = m.alpha {
+        let (name, mut note) = caption("OPACITY", constant(|p| p.opacity));
+        if let Alpha::Cutout(cut) = alpha {
+            note += &format!(" CUT {cut:.2}");
+        }
+        channels.push((name, note, Box::new(|i| [m.pixels[i].opacity; 3])));
+    }
 
     let inner = hero * 2 + gap;
-    let count = channels.len();
-    let cell = (inner - gap * (count - 1)) / count;
+    // More than six panels in one row would be too small for their captions.
+    let columns = if channels.len() > 6 {
+        4
+    } else {
+        channels.len()
+    };
+    let cell = (inner - gap * (columns - 1)) / columns;
+    let rows = channels.len().div_ceil(columns);
     let (w, h) = (
         inner + margin * 2,
-        margin * 2 + band * 2 + hero + gap + cell,
+        margin * 2 + band + hero + (gap + cell + band) * rows,
     );
     let mut canvas = Canvas {
         w,
@@ -404,7 +561,8 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
         let note_x = margin + hero - canvas.text_width(&note);
         canvas.text(note_x, text_y(top), &note, NOTE);
     }
-    canvas.panel((margin, top, hero, hero), 3, |u, v| sphere(m, u, v));
+    let lit = Lit::new(m);
+    canvas.panel((margin, top, hero, hero), 3, |u, v| sphere(&lit, u, v));
     let right = margin + hero + gap;
     canvas.text(right, text_y(top), "TILE 2×2", CAPTION);
     let size = format!("{0}×{0} PX", m.size);
@@ -412,12 +570,14 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
     canvas.text(size_x, text_y(top), &size, NOTE);
     canvas.panel((right, top, hero, hero), samples(2.0, hero), |u, v| {
         let i = sample(u, v, 2.0);
-        shade(m, i, m.normal(i))
+        lit.over(i, m.normal(i), || {
+            [52.0, 57.0, 67.0].map(|c: f32| byte(c * checker(u, v) / 255.0))
+        })
     });
 
-    let row = top + hero + gap + band;
     for (k, (name, note, color)) in channels.iter().enumerate() {
-        let x = margin + k * (inner - cell) / (count - 1);
+        let x = margin + (k % columns) * (inner - cell) / (columns - 1);
+        let row = top + hero + (gap + band) + (k / columns) * (cell + gap + band);
         canvas.text(x, text_y(row), name, CAPTION);
         let note_x = x + canvas.text_width(name) + scale;
         canvas.text(note_x, text_y(row), note, NOTE);
@@ -437,30 +597,23 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
     )?;
     Ok(bytes)
 }
-/// Files written beyond the five base maps (`albedo`, `normal`, `height`, `roughness`,
-/// `metallic`) and `preview.png`, in write order. `save` and the MCP summary both read
-/// this, so the reported file list cannot drift from what is on disk.
-pub fn extra_outputs(target: Target, has_mesh: bool) -> Vec<&'static str> {
-    let mut extra = Vec::new();
-    if target != Target::Maps || has_mesh {
-        extra.push("orm.png");
-    }
-    if target == Target::Godot {
-        extra.push("material.tres");
-    }
-    if has_mesh {
-        extra.push("textured.glb");
-    }
-    extra
-}
-
-pub fn save(m: &Maps, src: &str, out: &Path, preview: &[u8], bundle: Bundle) -> Result<()> {
+/// Write everything the target needs. Returns the files beyond the five base maps
+/// (`albedo`, `normal`, `height`, `roughness`, `metallic`), the source and the preview,
+/// so that callers can report what is really on disk.
+pub fn save(
+    m: &Maps,
+    src: &str,
+    out: &Path,
+    preview: &[u8],
+    bundle: Bundle,
+) -> Result<Vec<&'static str>> {
     use png::{
         BitDepth::{Eight, Sixteen},
-        ColorType::{Grayscale, Rgb},
+        ColorType::{Grayscale, Rgb, Rgba},
     };
     File::create_new(out.join("material.tex"))?.write_all(src.as_bytes())?;
-    let mut data = Vec::with_capacity(m.pixels.len() * 3);
+    let mut extra = Vec::new();
+    let mut data = Vec::with_capacity(m.pixels.len() * 4);
     let write = |name: &str, color, depth, data: &[u8]| -> Result<()> {
         encode_png(
             File::create_new(out.join(name))?,
@@ -471,8 +624,16 @@ pub fn save(m: &Maps, src: &str, out: &Path, preview: &[u8], bundle: Bundle) -> 
             data,
         )
     };
-    data.extend(m.pixels.iter().flat_map(|p| p.albedo));
-    write("albedo.png", Rgb, Eight, &data)?;
+    if m.alpha.is_some() {
+        data.extend(m.pixels.iter().flat_map(|p| {
+            let [r, g, b] = p.albedo;
+            [r, g, b, p.opacity]
+        }));
+        write("albedo.png", Rgba, Eight, &data)?;
+    } else {
+        data.extend(m.pixels.iter().flat_map(|p| p.albedo));
+        write("albedo.png", Rgb, Eight, &data)?;
+    }
     data.clear();
     data.extend((0..m.pixels.len()).flat_map(|i| normal_rgb(m.normal(i))));
     write("normal.png", Rgb, Eight, &data)?;
@@ -489,9 +650,21 @@ pub fn save(m: &Maps, src: &str, out: &Path, preview: &[u8], bundle: Bundle) -> 
         data.clear();
         data.extend(m.pixels.iter().map(|p| p.ao));
         write("ao.png", Grayscale, Eight, &data)?;
+        extra.push("ao.png");
     }
-    let extra = extra_outputs(bundle.target, bundle.mesh.is_some());
-    if extra.contains(&"orm.png") {
+    if m.emission_strength.is_some() {
+        data.clear();
+        data.extend(m.pixels.iter().flat_map(|p| p.emission));
+        write("emission.png", Rgb, Eight, &data)?;
+        extra.push("emission.png");
+    }
+    if m.alpha.is_some() {
+        data.clear();
+        data.extend(m.pixels.iter().map(|p| p.opacity));
+        write("opacity.png", Grayscale, Eight, &data)?;
+        extra.push("opacity.png");
+    }
+    if bundle.target != Target::Maps || bundle.mesh.is_some() {
         data.clear();
         data.extend(
             m.pixels
@@ -499,16 +672,19 @@ pub fn save(m: &Maps, src: &str, out: &Path, preview: &[u8], bundle: Bundle) -> 
                 .flat_map(|p| [p.ao, p.roughness, p.metallic]),
         );
         write("orm.png", Rgb, Eight, &data)?;
+        extra.push("orm.png");
     }
     drop(data);
-    if extra.contains(&"material.tres") {
-        File::create_new(out.join("material.tres"))?.write_all(GODOT_MATERIAL.as_bytes())?;
+    if bundle.target == Target::Godot {
+        File::create_new(out.join("material.tres"))?.write_all(godot_material(m).as_bytes())?;
+        extra.push("material.tres");
     }
     if let Some(model) = bundle.mesh {
-        model.save(out)?;
+        model.save(out, m)?;
+        extra.push("textured.glb");
     }
     File::create_new(out.join("preview.png"))?.write_all(preview)?;
-    Ok(())
+    Ok(extra)
 }
 
 #[cfg(test)]
@@ -519,7 +695,8 @@ mod tests {
         crate::render::bake(&crate::lang::compile(src).unwrap(), 16).unwrap()
     }
     fn lit(channels: &str, n: Rgb) -> [u8; 3] {
-        shade(&baked(&format!("pbr(albedo=0.6, {channels})")), 0, unit(n))
+        let maps = baked(&format!("pbr(albedo=0.6, {channels})"));
+        shade(&Lit::new(&maps), 0, unit(n))
     }
 
     #[test]
@@ -529,9 +706,69 @@ mod tests {
         let product = baked("pbr(albedo=\"#c0c0c0\" * \"#ff8040\")");
         assert_eq!(plain.pixels, tinted.pixels);
         let up = [0.0, 0.0, 1.0];
-        let (a, b) = (shade(&tinted, 0, up), shade(&product, 0, up));
+        let [a, b] = [&tinted, &product].map(|m| shade(&Lit::new(m), 0, up));
         assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 1), "{a:?} {b:?}");
         assert_ne!(preview(&plain).unwrap(), preview(&tinted).unwrap());
+    }
+    /// Decoded contact sheet, and its mean colour inside a rectangle.
+    fn sheet_mean(m: &Maps, x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> [f32; 3] {
+        let png = preview(m).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(png))
+            .read_info()
+            .unwrap();
+        let mut data = vec![0; reader.output_buffer_size().unwrap()];
+        let width = reader.next_frame(&mut data).unwrap().width as usize;
+        let count = (x.len() * y.len()) as f32;
+        let mut sum = [0.0; 3];
+        for (x, y) in y.flat_map(|y| x.clone().map(move |x| (x, y))) {
+            (0..3).for_each(|c| sum[c] += data[(y * width + x) * 3 + c] as f32 / count);
+        }
+        sum
+    }
+    #[test]
+    fn preview_shows_emission_and_transparency() {
+        let base = "m = checker(2, 2) pbr(albedo=0.1, roughness=1";
+        let dark = baked(&format!("{base})"));
+        let glowing = baked(&format!(
+            "{base}, emission=m*\"#ff4000\", emission_strength=4)"
+        ));
+        // The middle of the sphere and a corner of the tile panel.
+        for (x, y) in [(150..180, 160..190), (330..400, 40..110)] {
+            let [r, _, b] = sheet_mean(&glowing, x.clone(), y.clone());
+            let [plain, ..] = sheet_mean(&dark, x, y);
+            assert!(r > plain + 25.0 && r > b + 25.0, "{r} {plain} {b}");
+        }
+        // Light spills over to dark pixels at an edge, but not to the middle of a cell.
+        let lit = Lit::new(&glowing);
+        let [edge, middle] = [3 * 16 + 7, 3 * 16 + 3].map(|i| {
+            assert_eq!(glowing.pixels[i].emission, [0; 3]);
+            lit.emitted(i).unwrap()[0]
+        });
+        assert!(edge > 0.05 && middle < 0.01, "{edge} {middle}");
+
+        // Transparent areas show the squares behind them, on both lit panels.
+        let clear = baked("pbr(albedo=\"#ff0000\", opacity=0)");
+        for left in [14, 14 + 300 + 8] {
+            let [a, b] = [9, 10].map(|column| {
+                let (x, y) = (left + column * 15, 30 + 9 * 15);
+                sheet_mean(&clear, x + 4..x + 11, y + 4..y + 11)
+            });
+            assert!((a[0] - b[0]).abs() > 12.0, "{a:?} {b:?}");
+            assert!(a[2] > a[0], "no red shows: {a:?}");
+        }
+        // Blending mixes with them, a cutout is all or nothing.
+        let up = [0.0, 0.0, 1.0];
+        let show = |options: &str| {
+            let maps = baked(&format!("pbr(albedo=1, opacity=0.4{options})"));
+            Lit::new(&maps).over(0, up, || [0; 3])[0]
+        };
+        let solid = lit_white();
+        assert!(show("").abs_diff((solid as f32 * 0.4) as u8) < 2);
+        assert_eq!(show(", cutout=0.4"), solid);
+        assert_eq!(show(", cutout=0.41"), 0);
+    }
+    fn lit_white() -> u8 {
+        shade(&Lit::new(&baked("pbr(albedo=1)")), 0, [0.0, 0.0, 1.0])[0]
     }
     #[test]
     fn preview_shows_gloss_and_occlusion() {
@@ -559,7 +796,8 @@ mod docs {
             scale: 1,
             radius: 0,
         };
-        canvas.panel((0, 0, px, px), 3, |u, v| sphere(m, u, v));
+        let lit = Lit::new(m);
+        canvas.panel((0, 0, px, px), 3, |u, v| sphere(&lit, u, v));
         let mut bytes = Vec::new();
         encode_png(
             &mut bytes,
@@ -575,6 +813,7 @@ mod docs {
     /// Transparent sphere with a normal-map cutaway at the lower right: the icon source.
     fn icon_sphere(m: &Maps, px: usize) -> Result<Vec<u8>> {
         const SS: usize = 4;
+        let lit = Lit::new(m);
         let mut data = Vec::with_capacity(px * px * 4);
         for y in 0..px {
             for x in 0..px {
@@ -595,7 +834,7 @@ mod docs {
                         let form = 0.78 + 0.27 * (-0.48 * sx + 0.64 * sy + 0.60 * z).max(0.0);
                         normal_rgb(m.normal(i)).map(|c| (c as f32 * form) as u8)
                     } else {
-                        shade(m, i, n)
+                        shade(&lit, i, n)
                     };
                     (0..3).for_each(|c| sum[c] += rgb[c] as u32);
                     hits += 1;
