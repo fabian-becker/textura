@@ -173,10 +173,18 @@ pub struct Scatter {
     pub stack: f32,
     pub seed: u32,
 }
+impl Scatter {
+    /// How many pieces lie over a point on average, counting empty parts of the stamps.
+    pub fn cover(&self) -> f32 {
+        self.layers as f32 * self.size.1 * self.size.1
+    }
+}
 /// Scatter calls per program. Each draws its own stamp and table of pieces.
 const MAX_SCATTERS: usize = 16;
-/// How many pieces may lie over a point on average, counting empty parts of the stamps.
+/// Limits for the cover of one call and of all scatter nodes together: a pixel looks at every
+/// piece over it, once for each node.
 const MAX_COVER: f32 = 64.0;
+const MAX_TOTAL_COVER: f32 = 256.0;
 
 /// The functions below define what would otherwise be NaN or infinite, so that a program
 /// never has to guard them.
@@ -302,7 +310,12 @@ struct Parser<'a> {
     uvs: Vec<Option<Id>>,
     lines: Vec<usize>,
     colors: Vec<bool>,
+    /// Result of the nodes that are math on constants, so that it can be a count or a setting.
+    /// The graph keeps the math itself, so only a map that needs it asks for a finite result.
+    constants: Vec<Option<f32>>,
     scatters: Vec<Scatter>,
+    /// Cover of all scatter nodes so far.
+    cover: f32,
 }
 
 /// Length of the number at the start of `s`. The dots of a range are not part of it.
@@ -355,7 +368,9 @@ pub fn compile(src: &str) -> Result<Program> {
         uvs: vec![],
         lines: vec![],
         colors: vec![],
+        constants: vec![],
         scatters: vec![],
+        cover: 0.0,
     };
     p.program()
         .map_err(|msg| format!("line {}: {msg}", p.line()))
@@ -406,7 +421,17 @@ impl<'a> Parser<'a> {
         if self.nodes.len() >= MAX_OPS {
             return Err(format!("limit of {MAX_OPS} operations exceeded"));
         }
-        let op = self.fold(op)?;
+        if let Op::Scatter(k) = op {
+            self.cover += self.scatters[k].cover();
+            if self.cover > MAX_TOTAL_COVER {
+                return Err(format!(
+                    "the scatters up to here pile up {} pieces per point; keep the sum of layers * \
+                     size * size at most {MAX_TOTAL_COVER}, counting every warp, rotate and at() \
+                     of a scatter again",
+                    self.cover
+                ));
+            }
+        }
         let color = match op {
             Op::Color(_) => true,
             Op::Binary(_, a, b)
@@ -422,16 +447,15 @@ impl<'a> Parser<'a> {
         self.uvs.push(uv);
         self.lines.push(self.line());
         self.colors.push(color);
+        self.constants.push(self.compute(op));
         Ok(self.nodes.len() - 1)
     }
-    /// Math on constants is done right away: its result can still be a count or a setting.
-    fn fold(&self, op: Op) -> Result<Op> {
-        let one = |a: Id| match self.nodes[a] {
-            Op::Number(n) => Some(n),
-            _ => None,
-        };
+    /// The value of `op` if it is math on constants. It may be infinite or not a number.
+    fn compute(&self, op: Op) -> Option<f32> {
+        let one = |a: Id| self.constants[a];
         let both = |a, b| one(a).zip(one(b));
-        let value = match op {
+        match op {
+            Op::Number(n) => Some(n),
             Op::Binary(f, a, b) => both(a, b).map(|(a, b)| arithmetic(f, a, b)),
             Op::Zip(f, a, b) => both(a, b).map(|(a, b)| f(a, b)),
             Op::Min(a, b) => both(a, b).map(|(a, b)| a.min(b)),
@@ -440,13 +464,6 @@ impl<'a> Parser<'a> {
             Op::Abs(a) => one(a).map(f32::abs),
             Op::Clamp(a) => one(a).map(|a| a.clamp(0.0, 1.0)),
             _ => None,
-        };
-        match value {
-            Some(n) if !n.is_finite() => {
-                Err("the result of this constant math is too large".into())
-            }
-            Some(n) => Ok(Op::Number(n)),
-            None => Ok(op),
         }
     }
     /// `src` evaluated at the coordinates of node `uv`. Copies the nodes that depend on
@@ -488,9 +505,10 @@ impl<'a> Parser<'a> {
         }
     }
     fn constant(&self, i: Id) -> Result<f32> {
-        match self.nodes[i] {
-            Op::Number(n) => Ok(n),
-            _ => Err("expected a numeric constant".into()),
+        match self.constants[i] {
+            Some(n) if n.is_finite() => Ok(n),
+            Some(_) => Err("this constant math has no finite value".into()),
+            None => Err("expected a numeric constant".into()),
         }
     }
     fn integer(&self, i: Id, lo: i32, hi: i32) -> Result<i32> {
@@ -893,6 +911,10 @@ impl<'a> Parser<'a> {
         };
         if self.eat(".") {
             let field = self.take()?;
+            // One property of a unit leads to the others.
+            if let Op::Unit(pattern, _) = self.nodes[left] {
+                left = pattern
+            }
             let units = matches!(
                 self.nodes[left],
                 Op::Bricks(..)
@@ -963,29 +985,30 @@ impl<'a> Parser<'a> {
                 return Err("scatter takes a stamp, a count and then name=value options".into());
             }
             let value = self.expr(0, depth + 1)?;
-            let mut single = |lo: f32, hi: f32| self.range(name, value, lo, hi, false);
-            match name {
-                "size" => s.size = self.range(name, value, 0.05, 4.0, true)?,
-                "turn" => s.turn = self.range(name, value, -360.0, 360.0, true)?,
-                "value" => s.value = self.range(name, value, 0.0, 1.0, true)?,
-                "jitter" => s.jitter = single(0.0, 1.0)?.0,
-                "stack" => s.stack = single(0.0, 1.0)?.0,
-                "chance" => s.chance = self.scalar(value)?,
-                "layers" => s.layers = self.integer(value, 1, 16)?,
-                "seed" => s.seed = self.integer(value, 0, 9999)? as u32,
+            let mut range = |lo: f32, hi: f32| self.range(value, lo, hi, true);
+            let set = match name {
+                "size" => range(0.05, 4.0).map(|size| s.size = size),
+                "turn" => range(-360.0, 360.0).map(|turn| s.turn = turn),
+                "value" => range(0.0, 1.0).map(|value| s.value = value),
+                "jitter" => self.range(value, 0.0, 1.0, false).map(|r| s.jitter = r.0),
+                "stack" => self.range(value, 0.0, 1.0, false).map(|r| s.stack = r.0),
+                "chance" => self.scalar(value).map(|chance| s.chance = chance),
+                "layers" => self.integer(value, 1, 16).map(|n| s.layers = n),
+                "seed" => self.integer(value, 0, 9999).map(|n| s.seed = n as u32),
                 _ => {
                     return Err(format!(
                         "unknown scatter option '{name}': use size, turn, value, jitter, chance, \
                          layers, stack or seed"
                     ));
                 }
-            }
+            };
+            set.map_err(|e| format!("{name}: {e}"))?
         }
-        let cover = s.layers as f32 * s.size.1 * s.size.1;
-        if cover > MAX_COVER {
+        if s.cover() > MAX_COVER {
             return Err(format!(
-                "this scatter piles up {cover} pieces per point; keep layers * size * size \
-                 at most {MAX_COVER}"
+                "this scatter piles up {} pieces per point; keep layers * size * size \
+                 at most {MAX_COVER}",
+                s.cover()
             ));
         }
         if self.scatters.len() >= MAX_SCATTERS {
@@ -994,27 +1017,21 @@ impl<'a> Parser<'a> {
         self.scatters.push(s);
         self.push(Op::Scatter(self.scatters.len() - 1))
     }
-    /// The option value `first`, or the range `first..second`, within `lo..hi`.
-    fn range(
-        &mut self,
-        name: &str,
-        first: Id,
-        lo: f32,
-        hi: f32,
-        allowed: bool,
-    ) -> Result<(f32, f32)> {
-        let a = self.constant(first)?;
-        let b = if self.eat("..") {
-            let second = self.expr(0, 0)?;
-            self.constant(second)?
+    /// The option value `first`, or if allowed the range `first..second`, within `lo..hi`.
+    fn range(&mut self, first: Id, lo: f32, hi: f32, allowed: bool) -> Result<(f32, f32)> {
+        let second = if self.eat("..") {
+            Some(self.expr(0, 0)?)
         } else {
-            a
+            None
         };
-        if a < lo || b > hi || a > b || (a != b && !allowed) {
-            let range = if allowed { " or low..high" } else { "" };
-            return Err(format!("{name} takes a constant{range} within {lo}..{hi}"));
+        let single = second.is_none();
+        match (self.constant(first), self.constant(second.unwrap_or(first))) {
+            (Ok(a), Ok(b)) if (single || allowed) && lo <= a && a <= b && b <= hi => Ok((a, b)),
+            _ => {
+                let range = if allowed { " or low..high" } else { "" };
+                Err(format!("expected a constant{range} within {lo}..{hi}"))
+            }
         }
-        Ok((a, b))
     }
     // Piecewise linear through (position, value) stops, flat outside them.
     fn ramp(&mut self, x: Id, stops: &[Id]) -> Result<Id> {
