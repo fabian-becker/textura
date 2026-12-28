@@ -1,0 +1,25 @@
+// A path of old cobbles under trees. The moss comes from a library of functions.
+seed = 14
+include "lib/aging.tex"
+
+bend = (fbm(7, 4) - 0.5) * 0.03
+c = warp(voronoi(6), bend, (fbm(6, 4) - 0.5) * 0.03)
+pick = fract(c.id * 41)
+round = blur(threshold(0.07, c), 0.04)        // blurring the mask rounds its corners
+show = smoothstep(0.50, 0.60, round)
+dome = sqrt(smoothstep(0.48, 1.05, round))
+rough = at(fbm(9, 6), c.x * 0.16 + c.id * 7, c.y * 0.16 + pick * 5)
+speck = fbm(110, 2)
+
+grey = ramp(c.id, 0, "#4b4e50", 0.3, "#74777a", 0.55, "#958f84", 0.75, "#7a675a", 1, "#aba8a0")
+granite = grey * ramp(rough, 0.25, 0.66, 0.75, 1.25) * (0.84 + speck * 0.32)
+earth = ramp(speck * 0.5 + fbm(30, 4) * 0.5, 0.3, "#1f1811", 0.7, "#4d3e2d")
+tilt = (c.x * (pick - 0.5) + c.y * (c.id - 0.5)) * 0.12
+
+stones = surface(albedo=granite, height=0.14 + dome * 0.55 + rough * 0.09 + speck * 0.02 + tilt,
+                 roughness=0.55 + rough * 0.3)
+soil = surface(albedo=earth, height=0.10 + speck * 0.05, roughness=0.95)
+path = moss(layer(soil, stones, show), 0.5)
+
+open = occlusion(path.height, 0.03, 0.08)
+pbr(path, albedo=path.albedo * ramp(open, 0.2, 0.45, 0.85, 1), ao=open, strength=0.045)

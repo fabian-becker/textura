@@ -67,6 +67,9 @@ your own.
     <td align="center"><a href="examples/tomettes.tex"><img src="docs/gallery/tomettes.png" width="170" alt="Old hexagonal terracotta tiles" title="Old hexagonal terracotta tiles"></a><br><b>tomettes</b></td>
     <td align="center"><a href="examples/hex_deck.tex"><img src="docs/gallery/hex_deck.png" width="170" alt="Spaceship deck with light in the seams" title="Spaceship deck with light in the seams"></a><br><b>hex_deck</b></td>
   </tr>
+  <tr>
+    <td align="center"><a href="examples/mossy_cobbles.tex"><img src="docs/gallery/mossy_cobbles.png" width="170" alt="Cobbles overgrown with moss" title="Cobbles overgrown with moss"></a><br><b>mossy_cobbles</b></td>
+  </tr>
 </table>
 
 ## Install
@@ -147,6 +150,8 @@ Omit `out` for a memory-only preview.
 | `inspect` | No arguments. Returns the active program and the [language reference](docs/language.md). |
 | `export` | `out`, optional `size` (2048). Re-bakes the active program and returns a preview. |
 | `tx` | `action`: `checkpoint`, `rollback`, `undo` (8 prior sources), or `reset`. Never modifies exported files. |
+
+Files that a program includes are read from the output root and nowhere else.
 
 Each stdio process has its own in-memory history and one checkpoint. Calls must be
 sequential: a concurrent render can return a busy error. Restarting clears state.
@@ -293,6 +298,30 @@ like the other channels, so `layer` mixes them, or go last: `pbr(s, opacity=hole
 [`lava.tex`](examples/lava.tex), [`hex_deck.tex`](examples/hex_deck.tex) and
 [`grate.tex`](examples/grate.tex).
 
+### Functions and shared files
+
+```text
+fn dusty(base, amount) {
+  recess = 1 - occlusion(base.height, 0.04, 0.08)
+  return layer(base, surface(base, albedo="#a89a82", roughness=0.95), recess * amount)
+}
+pbr(dusty(stone, 0.7))
+```
+
+A function takes and returns fields or surfaces, so an aging effect works on every material.
+Collect your functions in a file and share them:
+
+```text
+include "lib/aging.tex"
+pbr(moss(stone, 0.5))
+```
+
+[`examples/lib/aging.tex`](examples/lib/aging.tex) has `moss`, `worn` and `trodden`;
+[`mossy_cobbles.tex`](examples/mossy_cobbles.tex) and [`parquet.tex`](examples/parquet.tex) use
+it. An included file holds definitions only. Its path starts at the file that includes it, or
+at the working directory for a program from standard input, and cannot leave that folder. The
+exported `material.tex` contains the included text and needs no other file.
+
 ### One mask, four channels
 
 ```text
@@ -391,7 +420,7 @@ godot --headless --path target/godot-test --script res://check.gd
 | opacity.png | Optional grayscale 8-bit, white is solid |
 | roughness.png, metallic.png | Grayscale 8-bit, white is rough / metallic |
 | preview.png | Captioned contact sheet |
-| material.tex | Input source for further edits |
+| material.tex | Input source for further edits, with all included files |
 
 Treat all maps except albedo and emission as non-color data. Textura does not import graphs from
 other texture editors.

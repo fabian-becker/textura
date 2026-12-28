@@ -1,0 +1,33 @@
+// Ages any surface. Put this line on top: include "lib/aging.tex"
+// and wrap a finished surface: pbr(moss(stone, 0.5)). Every amount is a number 0..1.
+
+// Cushions of moss that grow from the recesses over the rest.
+fn moss(base, amount) {
+  damp = 1 - occlusion(blur(base.height, 0.006), 0.05, 0.12)
+  spread = fbm(4, 5) * 0.6 + fbm(24, 4) * 0.4
+  cover = smoothstep(0, 0.07, spread + damp * 0.6 - 1 + amount * 0.6)
+  mounds = scatter(disc(0.5, 0.5), 24, size=0.8..2, layers=2, stack=0, seed=77)
+  tufts = scatter(disc(0.5, 0.5), 110, size=0.6..1.8, layers=3, stack=0, seed=78)
+  shade = mounds * 0.35 + tufts * 0.35 + fbm(130, 2) * 0.2 + fbm(7, 4) * 0.3
+  green = ramp(shade, 0.25, "#10160a", 0.5, "#29391a", 0.75, "#4b6026", 1, "#7f8c42")
+  cushion = surface(albedo=green, roughness=0.95,
+                    height=base.height * 0.6 + 0.13 + mounds * 0.13 + tufts * 0.05)
+  return layer(base, cushion, cover)
+}
+
+// Raised edges rub through to what lies below, given as a surface of its own.
+fn worn(base, below, amount) {
+  ridge = base.height - blur(base.height, 0.025)   // high beside every drop
+  cut = 0.17 - amount * 0.14
+  rub = smoothstep(cut, cut + 0.03, ridge + (fbm(28, 5) - 0.5) * 0.35)
+  return layer(base, below, rub)
+}
+
+// Paths across a floor: matt, a little darker and scuffed.
+fn trodden(base, amount) {
+  path = smoothstep(0.42, 0.66, fbm(2, 5)) * amount
+  scuff = max(scratches(7, 0.012, 20), scratches(11, 0.01, -55)) * path
+  return surface(base, albedo=base.albedo * (1 - path * 0.12) + scuff * 0.07,
+                 height=base.height - scuff * 0.03,
+                 roughness=base.roughness + path * 0.22 + scuff * 0.15)
+}

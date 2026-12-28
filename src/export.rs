@@ -965,6 +965,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         "parquet",
         "tomettes",
         "hex_deck",
+        "mossy_cobbles",
     ];
     /// Also shown as a whole contact sheet in the README.
     const SHEETS: &[&str] = &["brick", "old_brick", "foundry", "slate", "leaf_litter"];
@@ -999,6 +1000,31 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
             );
             let src = std::fs::read_to_string(root.join(format!("examples/{name}.tex"))).unwrap();
             crate::render::bake(&compile(&src), 32).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+
+    #[test]
+    fn library_functions_age_any_surface() {
+        let bake = |last: &str| {
+            let src = format!(
+                "include \"lib/aging.tex\" b = bricks(4, 2, 0.1, 0.1)
+                 s = surface(albedo=b.id, height=b * 0.6, roughness=0.3) pbr({last})"
+            );
+            crate::render::bake(&compile(&src), 64).unwrap().pixels
+        };
+        let plain = bake("s");
+        for call in [
+            "moss(s, X)",
+            "worn(s, preset(\"steel\"), X)",
+            "trodden(s, X)",
+        ] {
+            let [none, all] = ["0", "1"].map(|amount| bake(&call.replace('X', amount)));
+            let changed = |other: &[crate::render::Pixel]| {
+                let pairs = other.iter().zip(&plain);
+                pairs.filter(|(a, b)| a.roughness != b.roughness).count()
+            };
+            assert!(changed(&none) < 400, "{call}: {}", changed(&none));
+            assert!(changed(&all) > 1200, "{call}: {}", changed(&all));
         }
     }
 
