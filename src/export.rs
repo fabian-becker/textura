@@ -943,6 +943,17 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
             "warp(bricks(8, 4, 0.065, 0.085), (noise(9) - 0.5) * 0.03, (noise(8) - 0.5) * 0.03)",
         ),
         ("rotate", "rotate(bricks(4, 2, 0.065, 0.085), 1, 1)"),
+        ("image", "image(\"images/fish.png\")"),
+        (
+            "image_tiles",
+            "at(image(\"images/fish.png\"), grid(1, 1).x - grid(28, 28).x / 28,
+             grid(1, 1).y - grid(28, 28).y / 28)",
+        ),
+        (
+            "image_scatter",
+            "mix(\"#3a3632\", at(image(\"images/fish.png\"), scatter(box(1, 1, 0.01), 3, layers=2).x,
+             scatter(box(1, 1, 0.01), 3, layers=2).y), scatter(box(1, 1, 0.01), 3, layers=2).mask)",
+        ),
         (
             "brick_offset",
             "warp(fbm(12, 5), bricks(8, 4, 0.065, 0.085).id * 9, 0)",
@@ -973,6 +984,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         "tomettes",
         "hex_deck",
         "mossy_cobbles",
+        "mosaic",
     ];
     /// Also shown as a whole contact sheet in the README.
     const SHEETS: &[&str] = &["brick", "old_brick", "foundry", "slate", "leaf_litter"];

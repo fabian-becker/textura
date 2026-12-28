@@ -69,6 +69,7 @@ your own.
   </tr>
   <tr>
     <td align="center"><a href="examples/mossy_cobbles.tex"><img src="docs/gallery/mossy_cobbles.png" width="170" alt="Cobbles overgrown with moss" title="Cobbles overgrown with moss"></a><br><b>mossy_cobbles</b></td>
+    <td align="center"><a href="examples/mosaic.tex"><img src="docs/gallery/mosaic.png" width="170" alt="Floor mosaic laid after a picture" title="Floor mosaic laid after a picture"></a><br><b>mosaic</b></td>
   </tr>
 </table>
 
@@ -151,7 +152,7 @@ Omit `out` for a memory-only preview.
 | `export` | `out`, optional `size` (2048). Re-bakes the active program and returns a preview. |
 | `tx` | `action`: `checkpoint`, `rollback`, `undo` (8 prior sources), or `reset`. Never modifies exported files. |
 
-Files that a program includes are read from the output root and nowhere else.
+Images and included files are read from the output root and nowhere else.
 
 Each stdio process has its own in-memory history and one checkpoint. Calls must be
 sequential: a concurrent render can return a busy error. Restarting clears state.
@@ -322,6 +323,22 @@ it. An included file holds definitions only. Its path starts at the file that in
 at the working directory for a program from standard input, and cannot leave that folder. The
 exported `material.tex` contains the included text and needs no other file.
 
+### Images
+
+```text
+fish = image("images/fish.png")
+g = grid(56, 56, 0.05, 0.12)
+u = grid(1, 1)
+stone = at(fish, u.x - g.x / 56, u.y - g.y / 56)
+```
+
+`image` reads a PNG as a color field, with `.gray` and `.alpha` as scalars, for example for a
+height map. It works with everything else: here each stone of [`mosaic.tex`](examples/mosaic.tex)
+takes the mean color of the picture under it. A photo rarely tiles, so
+`image("photo.png", 0.2)` blends its edges, and `image("logo.png", 0)` keeps them for pictures
+on single tiles or scattered pieces. The rules for paths are those of `include`; an export
+contains copies of the images in `inputs/`.
+
 ### One mask, four channels
 
 ```text
@@ -421,6 +438,7 @@ godot --headless --path target/godot-test --script res://check.gd
 | roughness.png, metallic.png | Grayscale 8-bit, white is rough / metallic |
 | preview.png | Captioned contact sheet |
 | material.tex | Input source for further edits, with all included files |
+| inputs/ | Only with images: copies of the files that material.tex reads |
 
 Treat all maps except albedo and emission as non-color data. Textura does not import graphs from
 other texture editors.

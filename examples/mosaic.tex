@@ -1,0 +1,32 @@
+// A small picture laid out in stones: image input, one color for each stone.
+seed = 11
+fish = image("images/fish.png")
+g = grid(56, 56, 0.05, 0.12)
+u = grid(1, 1)
+// Every pixel of a stone reads the picture at the center of that stone.
+picked = at(fish, u.x - g.x / 56, u.y - g.y / 56)
+
+// Hand-laid: rows wander a little and every stone is cut differently.
+bend = (fbm(3, 2) - 0.5) * 0.02
+cut = (noise(90) - 0.5) * 0.0075 + bend
+side = (noise(80) - 0.5) * 0.0075 - bend
+stone = warp(g, cut, side)
+color = warp(picked, cut, side)
+other = fract(stone.id * 61)
+
+// Stones sit at different heights, lean a little, and a few are lost.
+kept = 1 - threshold(0.992, stone.id)
+lean = stone.x * (other - 0.5) + stone.y * (fract(stone.id * 23) - 0.5)
+grain = fbm(40, 4)
+top = stone * kept * (0.66 + other * 0.12 + lean * 0.24 + (grain - 0.5) * 0.12)
+mortar = 0.24 + fbm(60, 3) * 0.14
+h = max(top, mortar)
+bare = smoothstep(0, 0.05, top - mortar)
+
+open = occlusion(h, 0.01, 0.05)
+stain = smoothstep(0.45, 0.72, fbm(4, 5))
+face = color * ramp(other, 0, 0.74, 0.3, 0.92, 1, 1.14) * (0.84 + grain * 0.32)
+bed = mix("#b9ab8e", "#8f8268", fbm(9, 5)) * (1 - stain * 0.25)
+pbr(albedo=mix(bed, face, bare) * (0.45 + open * 0.55), height=h,
+    roughness=mix(0.95, 0.2 + grain * 0.2 + stain * 0.3, bare),
+    ao=open, strength=0.016)

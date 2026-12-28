@@ -88,6 +88,16 @@ field that you draw around the middle of the tile.
   </tr>
 </table>
 
+## Images
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="functions/image.png" width="192" alt="a picture of a fish"><br><code>image("images/fish.png")</code><br>A PNG over the whole tile. <code>image("photo.png", 0.2)</code> blends edges that do not match.</td>
+    <td width="33%" valign="top"><img src="functions/image_tiles.png" width="192" alt="the picture in small squares"><br><code>at(fish, u.x - g.x / 28, u.y - g.y / 28)</code><br>With <code>u = grid(1, 1)</code> and <code>g = grid(28, 28)</code>: each tile takes the mean color under it.</td>
+    <td width="33%" valign="top"><img src="functions/image_scatter.png" width="192" alt="scattered pictures"><br><code>at(fish, s.x, s.y)</code><br>With <code>s = scatter(box(1, 1, 0.01), 3, layers=2)</code>: a picture on every piece. Its <code>.gray</code> and <code>.alpha</code> are fields too.</td>
+  </tr>
+</table>
+
 ## Filters
 
 <table>
