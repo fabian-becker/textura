@@ -11,12 +11,14 @@ const MAX_DEPTH: usize = 8;
 /// The host's side of file access. The compiler itself does no I/O.
 pub trait Files {
     /// The file that `path` means when it is written in file `from`, which is empty for the
-    /// program itself. Returns a name that is the same for every path to that file.
-    fn load(&self, from: &str, path: &str) -> Result<(String, Vec<u8>)>;
+    /// program itself. Returns a name that is the same for every path to that file, and its
+    /// content, unless that name is `known`: a program may name a file any number of times.
+    fn load(&self, from: &str, path: &str, known: &dyn Fn(&str) -> bool) -> Result<Loaded>;
 }
+pub type Loaded = (String, Option<Vec<u8>>);
 /// No files at all.
 impl Files for () {
-    fn load(&self, _: &str, path: &str) -> Result<(String, Vec<u8>)> {
+    fn load(&self, _: &str, path: &str, _: &dyn Fn(&str) -> bool) -> Result<Loaded> {
         Err(format!("cannot read {path}: no folder to read from"))
     }
 }
@@ -81,6 +83,10 @@ fn can_end(token: &str) -> bool {
 
 impl Source {
     pub fn link(program: &str, files: &dyn Files) -> Result<Self> {
+        // Before any file is read for it.
+        if program.len() > MAX_BYTES {
+            return Err("source exceeds 64 KiB".into());
+        }
         let mut source = Source {
             files: vec![String::new()],
             ..Source::default()
@@ -105,6 +111,8 @@ impl Source {
         // Open parentheses and braces, and the last token with its line.
         let (mut open, mut body) = (0, 0);
         let (mut last, mut end) = ("", (file, 1));
+        // The line of the word `include`, if that is the last token.
+        let mut include = None;
         for (i, line) in text.lines().enumerate() {
             let here = (file, i + 1);
             // Where the part begins that is not copied yet, and the word `include` if it came
@@ -124,6 +132,12 @@ impl Source {
                     }
                     _ => {}
                 }
+                if let Some(before) = include
+                    && before != here
+                    && token.starts_with('"')
+                {
+                    return Err(self.error(before, "put include and its path on one line"));
+                }
                 if let Some(start) = word
                     && token.starts_with('"')
                 {
@@ -142,6 +156,7 @@ impl Source {
                     (last, end) = (token, here);
                 }
                 word = (token == "include").then_some(at);
+                include = word.map(|_| here);
             }
             if rest == 0 || !line[rest..].trim().is_empty() {
                 self.push(&line[rest..], here);
@@ -166,13 +181,14 @@ impl Source {
             let message = format!("includes are nested more than {MAX_DEPTH} levels deep");
             return Err(self.error(here, &message));
         }
+        let known = |name: &str| self.files.iter().any(|file| file == name);
         let (name, bytes) = files
-            .load(&self.files[here.0], path)
+            .load(&self.files[here.0], path, &known)
             .map_err(|message| self.error(here, &message))?;
         // Once is enough: two libraries may share a third one.
-        if self.files.contains(&name) {
+        let Some(bytes) = bytes.filter(|_| !known(&name)) else {
             return Ok(());
-        }
+        };
         let text = String::from_utf8(bytes)
             .map_err(|_| self.error(here, &format!("{name} is not a text file")))?;
         if self.text.len() + text.len() > MAX_BYTES {
@@ -208,12 +224,12 @@ mod tests {
     /// Files in memory, named by their path from the program.
     struct Shelf(&'static [(&'static str, &'static str)]);
     impl Files for Shelf {
-        fn load(&self, from: &str, path: &str) -> Result<(String, Vec<u8>)> {
+        fn load(&self, from: &str, path: &str, _: &dyn Fn(&str) -> bool) -> Result<Loaded> {
             let folder = from.rfind('/').map_or("", |end| &from[..=end]);
             let name = format!("{folder}{path}");
             let file = self.0.iter().find(|file| file.0 == name);
             let (_, text) = file.ok_or_else(|| format!("{name} is missing"))?;
-            Ok((name, text.as_bytes().to_vec()))
+            Ok((name, Some(text.as_bytes().to_vec())))
         }
     }
     fn fail(program: &str, shelf: &'static [(&'static str, &'static str)]) -> String {
@@ -338,6 +354,11 @@ mod tests {
                 "a.tex line 3: the last definition of this file is incomplete",
             ),
             (
+                "a = 1 include // lines\n\n\"a.tex\" pbr(albedo=b)",
+                &[("a.tex", "b = 1")],
+                "line 1: put include and its path on one line",
+            ),
+            (
                 "include \"1.tex\"",
                 LOOP,
                 "8.tex line 1: includes are nested more than 8",
@@ -350,5 +371,30 @@ mod tests {
         let shelf: &'static [(&str, &str)] = Box::leak(Box::new([("long.tex", long)]));
         assert!(fail("include \"long.tex\"", shelf).contains("exceed 64 KiB"));
         assert!(fail(long, &[]).contains("exceeds 64 KiB"));
+    }
+    #[test]
+    fn files_are_read_once_and_not_for_a_program_that_is_too_long() {
+        /// Counts how often the content of its only file is read.
+        struct Counter(std::cell::Cell<usize>);
+        impl Files for Counter {
+            fn load(&self, _: &str, _: &str, known: &dyn Fn(&str) -> bool) -> Result<Loaded> {
+                let name = "a.tex".to_string();
+                if known(&name) {
+                    return Ok((name, None));
+                }
+                self.0.set(self.0.get() + 1);
+                Ok((name, Some(b"b = 1".to_vec())))
+            }
+        }
+        let reads = |count: usize| {
+            let files = Counter(0.into());
+            let program = "include \"a.tex\"\n".repeat(count);
+            let source = Source::link(&program, &files);
+            (source.map(|source| source.text), files.0.get())
+        };
+        let joined = "// From a.tex:\nb = 1\n".to_string();
+        assert_eq!(reads(1000), (Ok(joined), 1));
+        let error = Err("source exceeds 64 KiB".to_string());
+        assert_eq!(reads(5000), (error, 0));
     }
 }
