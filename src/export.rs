@@ -1,6 +1,7 @@
 use crate::{
     lang::{Alpha, Rgb},
     render::{Maps, Pixel, byte, unit},
+    source::Source,
 };
 use std::{error::Error, fs::File, io::Write, path::Path};
 
@@ -602,17 +603,23 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
 /// so that callers can report what is really on disk.
 pub fn save(
     m: &Maps,
-    src: &str,
+    source: &Source,
     out: &Path,
     preview: &[u8],
     bundle: Bundle,
-) -> Result<Vec<&'static str>> {
+) -> Result<Vec<String>> {
     use png::{
         BitDepth::{Eight, Sixteen},
         ColorType::{Grayscale, Rgb, Rgba},
     };
-    File::create_new(out.join("material.tex"))?.write_all(src.as_bytes())?;
+    File::create_new(out.join("material.tex"))?.write_all(source.text.as_bytes())?;
     let mut extra = Vec::new();
+    for asset in &source.assets {
+        let file = out.join(&asset.name);
+        std::fs::create_dir_all(file.parent().unwrap())?;
+        File::create_new(file)?.write_all(&asset.bytes)?;
+        extra.push(asset.name.clone());
+    }
     let mut data = Vec::with_capacity(m.pixels.len() * 4);
     let write = |name: &str, color, depth, data: &[u8]| -> Result<()> {
         encode_png(
@@ -650,19 +657,19 @@ pub fn save(
         data.clear();
         data.extend(m.pixels.iter().map(|p| p.ao));
         write("ao.png", Grayscale, Eight, &data)?;
-        extra.push("ao.png");
+        extra.push("ao.png".into());
     }
     if m.emission_strength.is_some() {
         data.clear();
         data.extend(m.pixels.iter().flat_map(|p| p.emission));
         write("emission.png", Rgb, Eight, &data)?;
-        extra.push("emission.png");
+        extra.push("emission.png".into());
     }
     if m.alpha.is_some() {
         data.clear();
         data.extend(m.pixels.iter().map(|p| p.opacity));
         write("opacity.png", Grayscale, Eight, &data)?;
-        extra.push("opacity.png");
+        extra.push("opacity.png".into());
     }
     if bundle.target != Target::Maps || bundle.mesh.is_some() {
         data.clear();
@@ -672,16 +679,16 @@ pub fn save(
                 .flat_map(|p| [p.ao, p.roughness, p.metallic]),
         );
         write("orm.png", Rgb, Eight, &data)?;
-        extra.push("orm.png");
+        extra.push("orm.png".into());
     }
     drop(data);
     if bundle.target == Target::Godot {
         File::create_new(out.join("material.tres"))?.write_all(godot_material(m).as_bytes())?;
-        extra.push("material.tres");
+        extra.push("material.tres".into());
     }
     if let Some(model) = bundle.mesh {
         model.save(out, m)?;
-        extra.push("textured.glb");
+        extra.push("textured.glb".into());
     }
     File::create_new(out.join("preview.png"))?.write_all(preview)?;
     Ok(extra)

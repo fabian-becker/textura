@@ -94,6 +94,12 @@ at export.
 - include "lib/aging.tex" inserts the definitions in another file, which has no seed or pbr.
   Paths start at the file they are in (over MCP: at the output root) and stay below it. The
   exported material.tex contains the included text, so it works alone.
+- image("photo.png") is a color field: the picture once over the whole tile. Its .gray and
+  .alpha are scalars, so image("relief.png").gray is a height map. Paths are as for include;
+  PNG only, up to 4096x4096 pixels, 16 files. If opposite edges do not continue each other,
+  image("photo.png", 0.2) blends a strip that wide (0..0.5) at each edge; 0 keeps them, for a
+  picture on each unit p or piece s: at(image("logo.png", 0), p.x, p.y). An export keeps copies
+  in its folder inputs/; over MCP, use them as image("my-out/inputs/photo.png").
 - noise(scale), fbm(scale, octaves): integer scale 1..4096, octaves 1..10.
 - directional_noise(xCells,yCells): independent counts 1..4096. Try (5,128)
   for brushed metal.
@@ -112,7 +118,7 @@ at export.
   0 < r <= 0.25 in tile widths; below one pixel it loses detail.
   distance(mask) is the distance in tile widths to where mask reaches 0.5: 0 inside, 1 if it
   never does. glow = 1 - smoothstep(0, 0.03, distance(1 - tiles)) is a halo around the gaps.
-  At most 16 filtered fields or 512 MiB (a 4096² field takes 64 MiB).
+  At most 16 filtered fields or 512 MiB with scatters and images (a 4096² field takes 64 MiB).
 - bricks(evenRows, columns, gap, bevel): relief of staggered bricks.
   grid(columns, rows, gap, bevel): aligned tiles.
   hexagons(n, gap, bevel): about n across, corner up. n is rounded to a count that tiles and
@@ -160,7 +166,8 @@ at export.
 - Maps: albedo.png RGB8 sRGB; normal.png RGB8 tangent-space OpenGL +Y; height.png
 grayscale 16-bit, white high; roughness.png, metallic.png and optional ao.png and
 opacity.png grayscale 8-bit; optional emission.png RGB8 sRGB; preview.png; material.tex,
-the input source. All but albedo and emission are non-color data.
+the input source, and inputs/ with the images it uses. All but albedo and emission are
+non-color data.
 - MCP eval/export: give out a new folder name. target "orm" adds orm.png
   (R=AO, G=roughness, B=metallic); "godot" also adds material.tres. Emission, alpha and
   cutout are set up in material.tres and textured.glb. To produce

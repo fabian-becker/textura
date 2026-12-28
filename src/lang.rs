@@ -1,6 +1,9 @@
 //! Compile to a flat, topologically ordered graph. No host code or I/O in the language.
-use crate::source::{Files, Place, Source, tokens};
-use std::{collections::HashMap, ops::Range};
+use crate::{
+    image::Image,
+    source::{Asset, Files, Place, Source, tokens},
+};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 pub type Rgb = [f32; 3];
 type Id = usize;
@@ -47,6 +50,8 @@ pub enum Op {
     Shape(Shape, f32),
     /// Index into `Program::scatters`.
     Scatter(usize),
+    /// Index into `Program::images`.
+    Image(usize),
     Cells(i32, Option<(Id, Id)>),
     /// One ramp segment: the segments before it, the next stop, x and both positions.
     Ramp(Id, Id, Id, f32, f32),
@@ -72,6 +77,7 @@ impl Op {
             | Op::Dots(..)
             | Op::Shape(..)
             | Op::Scatter(_)
+            | Op::Image(_)
             | Op::Cells(_, None)
             | Op::Rotate(..) => {}
             Op::Wave(_, _, a)
@@ -121,6 +127,7 @@ impl Op {
                 | Op::Dots(..)
                 | Op::Shape(..)
                 | Op::Scatter(_)
+                | Op::Image(_)
                 | Op::Cells(..)
                 | Op::Warp(..)
                 | Op::Rotate(..)
@@ -144,13 +151,14 @@ pub enum Transform {
     Distance,
 }
 
-/// Index into the four numbers that patterns keep about a unit.
+/// Index into the four numbers that patterns keep about a unit, and images about a point.
 #[derive(Clone, Copy)]
 pub enum Part {
+    /// Random value of the unit. Image: brightness.
     Id,
     X,
     Y,
-    /// Voronoi: distance to the site. Scatter: how much of this point is covered.
+    /// Voronoi: distance to the site. Scatter: how much of this point is covered. Image: alpha.
     Extra,
 }
 
@@ -262,6 +270,7 @@ pub struct Program {
     /// The program with everything it includes.
     pub source: Source,
     pub scatters: Vec<Scatter>,
+    pub images: Vec<Arc<Image>>,
     pub seed: u32,
     pub albedo: Id,
     pub height: Id,
@@ -341,6 +350,10 @@ struct Parser<'a> {
     places: Vec<Place>,
     colors: Vec<bool>,
     scatters: Vec<Scatter>,
+    assets: &'a [Asset],
+    images: Vec<Arc<Image>>,
+    /// Asset and blending of each image.
+    loaded: Vec<(usize, Option<f32>)>,
 }
 
 pub fn compile(src: &str, files: &dyn Files) -> Result<Program> {
@@ -370,6 +383,9 @@ pub fn compile(src: &str, files: &dyn Files) -> Result<Program> {
         places: vec![],
         colors: vec![],
         scatters: vec![],
+        assets: &source.assets,
+        images: vec![],
+        loaded: vec![],
     };
     let result = p.program();
     let place = p.place();
@@ -435,7 +451,7 @@ impl<'a> Parser<'a> {
         }
         let op = self.fold(op)?;
         let color = match op {
-            Op::Color(_) => true,
+            Op::Color(_) | Op::Image(_) => true,
             Op::Binary(_, a, b)
             | Op::Mix(a, b, _)
             | Op::Ramp(a, b, ..)
@@ -606,6 +622,7 @@ impl<'a> Parser<'a> {
             places: std::mem::take(&mut self.places),
             source: Source::default(),
             scatters: std::mem::take(&mut self.scatters),
+            images: std::mem::take(&mut self.images),
             seed: seed.unwrap_or(0),
             albedo,
             height,
@@ -682,7 +699,7 @@ impl<'a> Parser<'a> {
     fn function(&mut self) -> Result<()> {
         self.expect("fn")?;
         let name = self.name()?;
-        if matches!(name, "scatter" | "preset" | "pbr" | "return") {
+        if matches!(name, "scatter" | "image" | "preset" | "pbr" | "return") {
             return Err(format!("'{name}' cannot be a function"));
         }
         self.expect("(")?;
@@ -1009,6 +1026,7 @@ impl<'a> Parser<'a> {
                 return Ok(Value::Surface(self.preset(name)?));
             }
             "scatter" if self.eat("(") => self.scatter(depth)?,
+            "image" if self.eat("(") => self.image(depth)?,
             _ if t.starts_with('"') => {
                 let hex = t
                     .trim_matches('"')
@@ -1077,11 +1095,15 @@ impl<'a> Parser<'a> {
             (_, "id") if units => Part::Id,
             (_, "x") if units => Part::X,
             (_, "y") if units => Part::Y,
-            (Op::Cells(..), "distance") | (Op::Scatter(_), "mask") => Part::Extra,
+            (Op::Image(_), "gray") => Part::Id,
+            (Op::Cells(..), "distance") | (Op::Scatter(_), "mask") | (Op::Image(_), "alpha") => {
+                Part::Extra
+            }
             _ => {
                 return Err(format!(
                     "no '.{name}' here: bricks, grid, hexagons, herringbone, voronoi and scatter \
-                     have .id, .x and .y; voronoi also has .distance, scatter .mask"
+                     have .id, .x and .y; voronoi also has .distance, scatter .mask; an image has \
+                     .gray and .alpha"
                 ));
             }
         };
@@ -1100,6 +1122,49 @@ impl<'a> Parser<'a> {
             }
         }
         self.call(name, &fields)
+    }
+    /// The rest of `image(`: a path, and how wide a strip to blend at each edge.
+    fn image(&mut self, depth: u8) -> Result<Id> {
+        let name = self.take()?.trim_matches('"');
+        // Linking has replaced the path of every image by the name of its asset.
+        let found = self.assets.iter().position(|asset| asset.name == name);
+        let index = found.ok_or("image takes a path in quotes, such as \"photo.png\"")?;
+        let blend = if self.eat(",") {
+            let share = self.expr(0, depth + 1)?;
+            let share = self.constant(share)?;
+            if !(0.0..=0.5).contains(&share) {
+                return Err("the blended strip must be 0..0.5 of the image".into());
+            }
+            Some(share)
+        } else {
+            None
+        };
+        self.expect(")")?;
+        let known = self.loaded.iter().position(|key| *key == (index, blend));
+        let k = match known {
+            Some(k) => k,
+            None => {
+                let Asset { path, bytes, .. } = &self.assets[index];
+                let decoded = Image::decode(bytes, &self.images);
+                let mut image = decoded.map_err(|e| format!("{path} {e}"))?;
+                match blend {
+                    None => {
+                        if let Some(edges) = image.seam() {
+                            return Err(format!(
+                                "{path} does not tile: its {edges} differ. image(\"{path}\", 0.2) \
+                                 blends them, 0 keeps them, for example for a stamp"
+                            ));
+                        }
+                    }
+                    Some(share) if share > 0.0 => image = image.blended(share),
+                    Some(_) => {}
+                }
+                self.images.push(Arc::new(image));
+                self.loaded.push((index, blend));
+                self.images.len() - 1
+            }
+        };
+        self.push(Op::Image(k))
     }
     /// The rest of `scatter(`: a stamp, a count and named options.
     fn scatter(&mut self, depth: u8) -> Result<Id> {

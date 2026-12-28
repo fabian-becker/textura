@@ -1,6 +1,7 @@
 mod export;
 mod files;
 mod glb;
+mod image;
 mod lang;
 #[cfg(feature = "mcp")]
 mod mcp;
@@ -23,7 +24,7 @@ fn help() -> String {
   textura example
 
 Use - to read from stdin. Size: {}..{}. Existing directories are never overwritten.
-Included files are read from the folder of the program, or the current one with -.",
+Included files and images are read from the folder of the program, or the current one with -.",
         export::DEFAULT_SIZE,
         export::MIN_SIZE,
         export::MAX_SIZE
@@ -36,7 +37,7 @@ fn evaluate(
     size: usize,
     out: Option<&Path>,
     options: export::Options,
-) -> Result<(Vec<u8>, Vec<&'static str>), String> {
+) -> Result<(Vec<u8>, Vec<String>), String> {
     if !(export::MIN_SIZE..=export::MAX_SIZE).contains(&size) {
         return Err(format!(
             "expected size {}..{}",
@@ -55,7 +56,7 @@ fn evaluate(
     let mut extra = Vec::new();
     if let Some(dir) = out {
         fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        extra = export::save(&maps, &program.source.text, dir, &preview, bundle)
+        extra = export::save(&maps, &program.source, dir, &preview, bundle)
             .map_err(|e| format!("{e}; incomplete output in {}", dir.display()))?;
     }
     Ok((preview, extra))

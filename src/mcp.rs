@@ -29,8 +29,8 @@ type Reply = Result<Vec<ContentBlock>, String>;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Eval {
-    /// Complete Textura program. Replaces the active source on success. Included files are
-    /// read from the configured output root.
+    /// Complete Textura program. Replaces the active source on success. Included files and
+    /// images are read from the configured output root.
     code: String,
     /// Square map resolution, 16..4096. Defaults to 256.
     size: Option<usize>,
@@ -210,7 +210,7 @@ fn render(
 #[tool_router]
 impl Textura {
     #[tool(
-        description = "Render a complete tileable PBR material and return an inline contact sheet. Optional out writes the PNG maps (AO, emission and opacity only when used), source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax and recipes: layered materials, scattered leaves or stones."
+        description = "Render a complete tileable PBR material and return an inline contact sheet. Optional out writes the PNG maps (AO, emission and opacity only when used), source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax and recipes: layered materials, scattered leaves or stones, your own PNG images."
     )]
     async fn eval(&self, Parameters(req): Parameters<Eval>) -> CallToolResult {
         self.run(move |session, root| {

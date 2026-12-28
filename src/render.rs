@@ -2,6 +2,7 @@ mod filters;
 mod patterns;
 mod scatter;
 
+use crate::image::Image;
 use crate::lang::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use filters::Field;
 use patterns::{
@@ -9,7 +10,11 @@ use patterns::{
     shape, smooth,
 };
 use scatter::{Layout, Sprite};
-use std::{f32::consts::TAU, thread};
+use std::{
+    f32::consts::{SQRT_2, TAU},
+    sync::Arc,
+    thread,
+};
 
 /// A node to evaluate for each pixel, or to look up in its raster.
 #[derive(Clone, Copy)]
@@ -31,17 +36,19 @@ impl State {
     }
 }
 
-/// What the pixels look up instead of computing it: rasterized filter inputs and transformed
-/// fields by node, and the pieces of each scatter call. Filled in graph order.
+/// What the pixels look up instead of computing it: rasterized filter inputs, transformed
+/// fields and images by node, and the pieces of each scatter call. Filled in graph order.
 struct Ready {
     fields: Vec<Option<Field>>,
     layouts: Vec<Option<Layout>>,
+    images: Vec<Option<Arc<Image>>>,
 }
 impl Ready {
     fn new(program: &Program) -> Self {
         Self {
             fields: program.nodes.iter().map(|_| None).collect(),
             layouts: program.scatters.iter().map(|_| None).collect(),
+            images: vec![None; program.nodes.len()],
         }
     }
 }
@@ -177,6 +184,11 @@ impl Program {
                 }
                 Op::Shape(kind, bevel) => [shape(u - 0.5, v - 0.5, kind, bevel); 3],
                 Op::Scatter(k) => pattern(ready.layouts[k].as_ref().unwrap().at(u, v)),
+                Op::Image(_) => {
+                    let [r, g, b, alpha] = ready.images[i].as_ref().unwrap().at(u, v);
+                    units[i] = [0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0, 0.0, alpha];
+                    [r, g, b]
+                }
                 Op::Cells(n, warp) => {
                     let (dx, dy) = warp
                         .map(|(a, b)| (values[a][0], values[b][0]))
@@ -296,8 +308,8 @@ fn raster<T: Default + Clone + Send>(
     Ok(pixels)
 }
 
-/// Fields kept for the filters of a program, and the memory that these and all
-/// scattered pieces may occupy at the requested resolution. Nothing is ever returned to the
+/// Fields kept for the filters of a program, and the memory that these, all scattered pieces and
+/// scaled images may occupy at the requested resolution. Nothing is ever returned to the
 /// budget, so it also bounds the work for stamps that contain other scatters.
 const MAX_FILTER_INPUTS: usize = 16;
 const MAX_RASTER_BYTES: usize = 512 * 1024 * 1024;
@@ -319,7 +331,7 @@ impl Budget {
         self.bytes += bytes;
         if self.inputs > MAX_FILTER_INPUTS || self.bytes > MAX_RASTER_BYTES {
             let message = format!(
-                "filters and scattered pieces exceed {MAX_FILTER_INPUTS} fields or {} MiB; use fewer of them or lower the resolution",
+                "filters, scattered pieces and images exceed {MAX_FILTER_INPUTS} fields or {} MiB; use fewer of them or lower the resolution",
                 MAX_RASTER_BYTES / (1024 * 1024)
             );
             return Err(program.error(node, &message));
@@ -369,6 +381,10 @@ fn prepare(
         {
             ready.layouts[k] = Some(lay_out(program, k, size, &ready, budget)?);
         }
+        if let Op::Image(k) = program.nodes[node] {
+            let image = scaled(program, node, k, size, &ready, budget)?;
+            ready.images[node] = Some(image);
+        }
         // A raster may read those of lower nodes, so take them in order as well.
         if kept.contains_key(&node) {
             let field = |node: usize| {
@@ -382,6 +398,95 @@ fn prepare(
         }
     }
     Ok(ready)
+}
+
+/// How far the coordinate node `uv` usually moves from one pixel to the next, across and down.
+fn footprint(program: &Program, uv: usize, size: usize, ready: &Ready) -> Result<[f32; 2], String> {
+    // A few lines of pixels tell enough, unless the image shows in few places.
+    const FEW_LINES: usize = 3;
+    const MOST_LINES: usize = 16;
+    const ENOUGH_STEPS: usize = 100;
+    let steps = program.plan(&[uv], ready);
+    let mut state = State::new(program);
+    let mut at = |x: usize, y: usize| {
+        let place = |k: usize| (k as f32 + 0.5) / size as f32;
+        program.sample(
+            (place(x), place(y)),
+            y * size + x,
+            &steps,
+            ready,
+            &mut state,
+        )?;
+        Ok::<_, String>(state.values[uv])
+    };
+    // Follow both diagonals, since a coordinate may well be the same along rows or columns.
+    let mut found = [[0.0f32; 2]; 2];
+    for (rising, found) in found.iter_mut().enumerate() {
+        let mut moves = [vec![], vec![]];
+        for line in 0..MOST_LINES {
+            if line >= FEW_LINES && moves.iter().any(|moves| moves.len() > ENOUGH_STEPS) {
+                break;
+            }
+            let start = ((0.5 + line as f32 * 0.618_034).fract() * size as f32) as usize;
+            let mut before = at(start, 0)?;
+            for k in 1..=size {
+                let y = if rising == 0 { k } else { size - k };
+                let here = at((start + k) % size, y % size)?;
+                for (axis, moves) in moves.iter_mut().enumerate() {
+                    let step = (here[axis] - before[axis]).abs();
+                    // Where all pixels of a tile read the same point, the way to the next tile
+                    // tells how much of the image each of them stands for.
+                    if step > 1e-5 {
+                        moves.push(step);
+                    }
+                }
+                before = here;
+            }
+        }
+        *found = moves.map(|mut steps| {
+            steps.sort_by(f32::total_cmp);
+            steps.get(steps.len() / 2).copied().unwrap_or(0.0)
+        });
+    }
+    let [falling, rising] = found;
+    Ok([0, 1].map(|axis| falling[axis].hypot(rising[axis]) / SQRT_2))
+}
+/// Image `k` at the resolution at which `node` reads it.
+fn scaled(
+    program: &Program,
+    node: usize,
+    k: usize,
+    size: usize,
+    ready: &Ready,
+    budget: &mut Budget,
+) -> Result<Arc<Image>, String> {
+    let image = &program.images[k];
+    let [across, down] = match program.uvs[node] {
+        None => [1.0 / size as f32; 2],
+        Some(uv) => footprint(program, uv, size, ready)?,
+    };
+    let fit = |texels: usize, step: f32| {
+        let wanted = (1.0 / step.max(1e-6)).round() as usize;
+        texels.min(wanted.max(1))
+    };
+    let (width, height) = (fit(image.width, across), fit(image.height, down));
+    if (width, height) == (image.width, image.height) {
+        return Ok(image.clone());
+    }
+    let twin = ready
+        .images
+        .iter()
+        .zip(&program.nodes)
+        .find_map(|(image, op)| {
+            let image = image.as_ref()?;
+            let same = matches!(op, Op::Image(other) if *other == k);
+            (same && (image.width, image.height) == (width, height)).then_some(image)
+        });
+    if let Some(twin) = twin {
+        return Ok(twin.clone());
+    }
+    budget.spend(program, node, 0, Image::bytes(width, height))?;
+    Ok(Arc::new(image.shrunk(width, height)))
 }
 
 /// Draw the stamp in its own square and place the pieces of scatter call `k`.

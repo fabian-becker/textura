@@ -1,5 +1,7 @@
 use super::*;
+use crate::image::tests::draw;
 use crate::lang::{self, Alpha, Part, Transform};
+use crate::source::Files;
 /// Compile a program that needs no files.
 fn compile(src: &str) -> Result<Program, String> {
     lang::compile(src, &())
@@ -1221,5 +1223,188 @@ fn reference_programs_render() {
     for block in programs {
         let src = block.split("```").next().unwrap();
         bake(&compile(src).unwrap_or_else(|e| panic!("{e}\n{src}")), 32).unwrap();
+    }
+}
+
+/// Images in memory instead of files.
+struct Album(Vec<(&'static str, Vec<u8>)>);
+impl Files for Album {
+    fn load(&self, _: &str, path: &str) -> Result<(String, Vec<u8>), String> {
+        let found = self.0.iter().find(|(name, _)| *name == path);
+        let (name, bytes) = found.ok_or_else(|| format!("{path} is missing"))?;
+        Ok((name.to_string(), bytes.clone()))
+    }
+}
+/// A picture without symmetry whose edges continue each other.
+fn picture(n: usize) -> Album {
+    let texel = |x: usize, y: usize| {
+        let (u, v) = (x as f32 / n as f32 * TAU, y as f32 / n as f32 * TAU);
+        [u.sin(), (v + 1.0).sin(), (u + 2.0 * v).cos(), 1.0].map(|c| byte(0.5 + 0.5 * c))
+    };
+    Album(vec![("p.png", draw(n, texel))])
+}
+#[test]
+fn images_cover_the_tile_and_can_be_moved() {
+    const N: usize = 32;
+    let album = picture(N);
+    let colors = |field: &str, size: usize| {
+        let src = format!("i=image(\"p.png\") g=grid(2,2) pbr(albedo={field})");
+        let p = lang::compile(&src, &album).unwrap_or_else(|e| panic!("{e}: {src}"));
+        let pixels = bake(&p, size).unwrap().pixels;
+        pixels.iter().map(|p| p.albedo).collect::<Vec<_>>()
+    };
+    let plain = colors("i", N);
+    let image = Image::decode(&album.0[0].1, &[]).unwrap();
+    for (i, found) in plain.iter().enumerate() {
+        let place = |k: usize| (k as f32 + 0.5) / N as f32;
+        let [r, g, b, _] = image.at(place(i % N), place(i / N));
+        assert_eq!(*found, [r, g, b].map(byte));
+    }
+    // Moves by whole pixels rearrange them.
+    let moved = |to: &dyn Fn(usize, usize) -> (usize, usize)| -> Vec<_> {
+        let at = |i: usize| to(i % N, i / N);
+        (0..N * N)
+            .map(|i| plain[at(i).1 % N * N + at(i).0 % N])
+            .collect()
+    };
+    let near = |a: &[[u8; 3]], b: &[[u8; 3]]| {
+        let pairs = a.iter().flatten().zip(b.iter().flatten());
+        pairs.map(|(a, b)| a.abs_diff(*b)).max().unwrap() <= 1
+    };
+    assert!(near(&colors("at(i,grid(1,1).x,grid(1,1).y)", N), &plain));
+    assert!(near(
+        &colors("warp(i,0.25,-0.5)", N),
+        &moved(&|x, y| (x + 8, y + 16))
+    ));
+    assert!(near(
+        &colors("rotate(i,0,1)", N),
+        &moved(&|x, y| (y, 2 * N - 1 - x))
+    ));
+    // One copy on each tile is as good as an image at half the size.
+    let half = colors("i", N / 2);
+    let copies = colors("at(i,g.x,g.y)", N);
+    for (i, copy) in copies.iter().enumerate() {
+        let small = half[i / N % 16 * 16 + i % 16];
+        let far = (0..3).any(|c| copy[c].abs_diff(small[c]) > 2);
+        assert!(!far, "{i}: {copy:?} {small:?}");
+    }
+    // Brightness and alpha are fields like any other.
+    let gray = colors("blur(i.gray,0.01)*0+i.gray", N);
+    for (gray, [r, g, b]) in gray.iter().zip(&plain) {
+        let luma = 0.2126 * *r as f32 + 0.7152 * *g as f32 + 0.0722 * *b as f32;
+        assert!((gray[0] as f32 - luma).abs() < 1.1);
+    }
+    assert!(colors("i.alpha", N).iter().all(|c| *c == [255; 3]));
+}
+#[test]
+fn a_tile_takes_the_mean_color_under_it() {
+    // Noise from texel to texel, far above what 8 tiles can show.
+    let speck = |x: usize, y: usize| (x * 7919 + y * 104_729 + x * y * 31) % 251;
+    let bytes = draw(64, |x, y| {
+        let light = if x / 32 == y / 32 { 0 } else { 5 };
+        [speck(x, y) as u8, light * 50, (y / 8 * 30) as u8, 255]
+    });
+    let src = "g=grid(8,8) u=grid(1,1)
+        pbr(albedo=at(image(\"p.png\",0),u.x-g.x/8,u.y-g.y/8))";
+    let p = lang::compile(src, &Album(vec![("p.png", bytes)])).unwrap();
+    for size in [40, 128, 200] {
+        let m = bake(&p, size).unwrap();
+        for (i, pixel) in m.pixels.iter().enumerate() {
+            let (column, row) = (i % size * 8 / size, i / size * 8 / size);
+            let texels = (0..64).map(|k| speck(column * 8 + k % 8, row * 8 + k / 8));
+            let mean = texels.sum::<usize>() as f32 / 64.0;
+            let light = if column / 4 == row / 4 { 0 } else { 250 };
+            let [r, g, b] = pixel.albedo;
+            assert!((r as f32 - mean).abs() < 1.0, "{size} {i}: {r} {mean}");
+            assert_eq!([g, b], [light, row as u8 * 30]);
+        }
+    }
+}
+#[test]
+fn small_copies_of_an_image_do_not_flicker() {
+    // Lines of single black and white texels: any reduced copy is gray.
+    let patterns: [fn(usize, usize) -> usize; 3] = [|x, y| x + y, |x, _| x, |_, y| y];
+    // Pieces that cover little of the tile, in different places.
+    let decals = (0..5).map(|seed| {
+        let s = format!("scatter(box(1,1,0.01),1,size=0.2,seed={seed})");
+        format!("mix(0.5,at(i,{s}.x,{s}.y),{s}.mask)")
+    });
+    let fields = [
+        "i",
+        "rotate(i,1,1)",
+        "rotate(i,-1,3)",
+        "warp(i,noise(3)*0.2,noise(2)*0.2)",
+        "at(i,grid(3,3).x,grid(3,3).y)",
+        "at(i,s.x,s.y)",
+        "scatter(i.gray,1,jitter=0,turn=0,size=2,stack=0)",
+    ];
+    for field in fields.map(str::to_owned).into_iter().chain(decals) {
+        let src = format!(
+            "i=image(\"p.png\") s=scatter(disc(0.5,0.1),3,size=0.5..1.5) pbr(albedo={field})"
+        );
+        for (k, pattern) in patterns.iter().enumerate() {
+            let texel = |x, y| [[0, 0, 0, 255], [255; 4]][pattern(x, y) % 2];
+            let album = Album(vec![("p.png", draw(256, texel))]);
+            let p = lang::compile(&src, &album).unwrap();
+            for size in [32, 50, 100] {
+                let m = bake(&p, size).unwrap();
+                let off = m.pixels.iter().filter(|p| p.albedo[0].abs_diff(127) > 50);
+                let share = off.count() as f32 / (size * size) as f32;
+                assert!(share < 0.02, "{field}, pattern {k} at {size}: {share}");
+            }
+        }
+    }
+}
+#[test]
+fn image_errors() {
+    let half = draw(16, |x, _| [x as u8 * 16, 0, 0, 255]);
+    let mut album = picture(16);
+    album.0.push(("open.png", half));
+    album.0.push(("bad.png", b"GIF89a".to_vec()));
+    let compile = |src: &str| lang::compile(src, &album);
+    for (field, message) in [
+        ("image(p)", "a path in quotes"),
+        ("image()", "a path in quotes"),
+        ("image(\"p.jpg\")", "a .png file"),
+        ("image(\"png\")", "a .png file"),
+        ("image(\"q.png\")", "q.png is missing"),
+        ("image(\"bad.png\")", "bad.png is not a readable PNG"),
+        (
+            "image(\"open.png\")",
+            "open.png does not tile: its left and right edges differ. image(\"open.png\", 0.2)",
+        ),
+        ("image(\"p.png\",0.6)", "0..0.5"),
+        ("image(\"p.png\",-0.1)", "0..0.5"),
+        ("image(\"p.png\",noise(3))", "constant"),
+        ("image(\"p.png\",0,0)", "expected ')'"),
+        ("image(\"p.png\").x", "an image has .gray and .alpha"),
+        ("scatter(image(\"p.png\"),3)", "scalar"),
+    ] {
+        let error = compile(&format!("a=1\npbr(albedo={field})")).err().unwrap();
+        assert!(
+            error.starts_with("line 2: ") && error.contains(message),
+            "{field}: {error}"
+        );
+    }
+    let error = compile("fn image(a) { return a } pbr(albedo=1)").err();
+    assert!(error.unwrap().contains("image"));
+    // The word is still free for a variable. An image is kept once for each way to blend it.
+    let kept = |src: &str| compile(src).unwrap().images.len();
+    assert_eq!(kept("image=0.5 pbr(albedo=image)"), 0);
+    let two = "a=image(\"open.png\",0) b=image(\"open.png\",0.5) c=image(\"open.png\",0)";
+    assert_eq!(kept(&format!("{two} pbr(albedo=a*b*c)")), 2);
+    // Different images, not uses of one, are counted.
+    let names =
+        |n: usize| -> Vec<&'static str> { (0..n).map(|k| &*format!("{k}.png").leak()).collect() };
+    let bytes = &album.0[0].1;
+    for (count, fits) in [(16, true), (17, false)] {
+        let album = Album(names(count).iter().map(|n| (*n, bytes.clone())).collect());
+        let uses = |name: &&str| format!("+image(\"{name}\")*0.01+image(\"{name}\")*0.01");
+        let sum: String = names(count).iter().map(uses).collect();
+        let result = lang::compile(&format!("a=1\npbr(albedo=0{sum})"), &album);
+        assert_eq!(result.is_ok(), fits);
+        if let Err(error) = result {
+            assert!(error.starts_with("line 2: more than 16 images"), "{error}");
+        }
     }
 }

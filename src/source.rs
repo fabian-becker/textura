@@ -1,5 +1,5 @@
-//! Joins a program and the files it includes into one text that needs no other file, and
-//! remembers where every line came from.
+//! Joins a program and the files it includes into one text, collects the images it names, and
+//! remembers where every line came from. Text and images together need no other file.
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -7,6 +7,9 @@ type Result<T> = std::result::Result<T, String>;
 pub const MAX_BYTES: usize = 64 * 1024;
 /// Files that include files that include files.
 const MAX_DEPTH: usize = 8;
+/// Different images of a program, and the size of all their files.
+const MAX_IMAGES: usize = 16;
+const MAX_IMAGE_MIB: usize = 128;
 
 /// The host's side of file access. The compiler itself does no I/O.
 pub trait Files {
@@ -28,10 +31,21 @@ pub struct Place {
     pub call: Option<usize>,
 }
 
+/// An image file that the text names.
+pub struct Asset {
+    /// Where an exported material has it, and what the joined text calls it.
+    pub name: String,
+    pub bytes: Vec<u8>,
+    /// The path that the program had, for messages.
+    pub path: String,
+    file: String,
+}
 #[derive(Default)]
 pub struct Source {
-    /// What an exported material consists of. The program unchanged if it includes nothing.
+    /// What an exported material consists of, next to its images. The program unchanged if it
+    /// names no other files.
     pub text: String,
+    pub assets: Vec<Asset>,
     /// Included files, and for each line of the text its file and line there. Index 0 is
     /// the program; no lines at all mean that nothing is included.
     files: Vec<String>,
@@ -86,7 +100,7 @@ impl Source {
             ..Source::default()
         };
         source.add(program, 0, 0, files)?;
-        if source.files.len() == 1 {
+        if source.files.len() == 1 && source.assets.is_empty() {
             // Keep the bytes of a program that stands alone, down to its line endings.
             source.text = program.to_owned();
             source.lines.clear();
@@ -102,14 +116,13 @@ impl Source {
         self.lines.push(origin);
     }
     fn add(&mut self, text: &str, file: usize, depth: usize, files: &dyn Files) -> Result<()> {
-        // Open parentheses and braces, and the last token with its line.
+        // Open parentheses and braces, the last two tokens and the line of the last one.
         let (mut open, mut body) = (0, 0);
-        let (mut last, mut end) = ("", (file, 1));
+        let (mut before, mut end) = (["", ""], (file, 1));
         for (i, line) in text.lines().enumerate() {
             let here = (file, i + 1);
-            // Where the part begins that is not copied yet, and the word `include` if it came
-            // right before this token.
-            let (mut rest, mut word) = (0, None);
+            // The line as it will be in the joined text, and the rest that is not copied yet.
+            let (mut out, mut rest) = (String::new(), 0);
             for token in tokens(line) {
                 let (at, token) = token.map_err(|message| self.error(here, &message))?;
                 match token {
@@ -124,33 +137,82 @@ impl Source {
                     }
                     _ => {}
                 }
-                if let Some(start) = word
-                    && token.starts_with('"')
-                {
+                let path = token.trim_matches('"');
+                if before[1] == "include" && token.starts_with('"') {
                     // What is missing would otherwise be looked for in the other file.
-                    if open != 0 || body != 0 || !can_end(last) {
+                    if open != 0 || body != 0 || !can_end(before[0]) {
                         let message = "the definition before include is incomplete";
                         return Err(self.error(here, message));
                     }
-                    if !line[rest..start].trim().is_empty() {
-                        self.push(&line[rest..start], here);
+                    let word = line[..at].rfind("include").unwrap_or(rest).max(rest);
+                    out.push_str(&line[rest..word]);
+                    if !out.trim().is_empty() {
+                        self.push(&out, here);
                     }
+                    out.clear();
                     rest = at + token.len();
-                    self.include(token.trim_matches('"'), here, depth, files)?;
+                    self.include(path, here, depth, files)?;
                 }
-                if token != "include" || word.is_some() {
-                    (last, end) = (token, here);
+                if before == ["image", "("] && token.starts_with('"') {
+                    out.push_str(&line[rest..at]);
+                    out.push_str(&format!("\"{}\"", self.image(path, here, files)?));
+                    rest = at + token.len();
                 }
-                word = (token == "include").then_some(at);
+                (before, end) = ([before[1], token], here);
             }
-            if rest == 0 || !line[rest..].trim().is_empty() {
-                self.push(&line[rest..], here);
+            let whole = out.is_empty() && rest == 0;
+            out.push_str(&line[rest..]);
+            if whole || !out.trim().is_empty() {
+                self.push(&out, here);
             }
         }
-        if file > 0 && (open != 0 || body != 0 || !can_end(last)) {
+        if file > 0 && (open != 0 || body != 0 || !can_end(before[1])) {
             return Err(self.error(end, "the last definition of this file is incomplete"));
         }
         Ok(())
+    }
+    /// Load an image unless it is there already, and return its name in the joined text.
+    fn image(&mut self, path: &str, here: (usize, usize), files: &dyn Files) -> Result<String> {
+        let kind = path.rsplit_once('.').map(|(_, kind)| kind);
+        if !kind.is_some_and(|kind| kind.eq_ignore_ascii_case("png")) {
+            return Err(self.error(here, "image takes the path of a .png file"));
+        }
+        let (file, bytes) = files
+            .load(&self.files[here.0], path)
+            .map_err(|message| self.error(here, &message))?;
+        if let Some(asset) = self.assets.iter().find(|asset| asset.file == file) {
+            return Ok(asset.name.clone());
+        }
+        let total = self
+            .assets
+            .iter()
+            .map(|asset| asset.bytes.len())
+            .sum::<usize>()
+            + bytes.len();
+        if self.assets.len() >= MAX_IMAGES || total > MAX_IMAGE_MIB * 1024 * 1024 {
+            let message = format!("more than {MAX_IMAGES} images or {MAX_IMAGE_MIB} MiB of them");
+            return Err(self.error(here, &message));
+        }
+        // Images from different folders may have the same name.
+        let plain = path.rsplit('/').next().unwrap_or(path);
+        let stem = &plain[..plain.len() - 4];
+        let name = (1..)
+            .map(|k| match k {
+                1 => format!("inputs/{plain}"),
+                _ => format!("inputs/{stem}-{k}.png"),
+            })
+            .find(|name| {
+                let taken = |asset: &Asset| asset.name.eq_ignore_ascii_case(name);
+                !self.assets.iter().any(taken)
+            })
+            .unwrap();
+        self.assets.push(Asset {
+            name: name.clone(),
+            bytes,
+            path: path.to_owned(),
+            file,
+        });
+        Ok(name)
     }
     fn include(
         &mut self,
@@ -279,6 +341,47 @@ mod tests {
                 panic!("{program}: {error}");
             }
         }
+    }
+    #[test]
+    fn images_get_the_names_they_have_in_an_export() {
+        let shelf = &[
+            ("lib/a.tex", "a = image(\"stone.png\") // image(\"no.png\")"),
+            ("stone.png", "1"),
+            ("lib/stone.png", "2"),
+            ("Stone.PNG", "3"),
+            ("x/stone-2.png", "4"),
+        ];
+        let program = "include \"lib/a.tex\"\nimage = image(\"stone.png\", 0) \
+             b = image (\n \"x/stone-2.png\") + image(\"Stone.PNG\")*image(\"lib/stone.png\")\r\npbr(albedo=b)";
+        let source = Source::link(program, &Shelf(shelf)).unwrap();
+        let lines: Vec<_> = source.text.lines().collect();
+        let expected = [
+            "// From lib/a.tex:",
+            "a = image(\"inputs/stone.png\") // image(\"no.png\")",
+            "image = image(\"inputs/stone-2.png\", 0) b = image (",
+            " \"inputs/stone-2-2.png\") + image(\"inputs/Stone-3.png\")*image(\"inputs/stone.png\")",
+            "pbr(albedo=b)",
+        ];
+        assert_eq!(lines, expected);
+        let place = |line| source.describe(Place { line, call: None });
+        assert_eq!([2, 4].map(place), ["lib/a.tex line 1", "line 3"]);
+        let content = |asset: &Asset| (asset.name.clone(), asset.bytes.clone());
+        let files: Vec<_> = source.assets.iter().map(content).collect();
+        let names = files.iter().map(|file| file.0.as_str());
+        let expected = ["stone.png", "stone-2.png", "stone-2-2.png", "Stone-3.png"];
+        assert!(names.eq(expected.map(|name| format!("inputs/{name}"))));
+        assert!(files.iter().map(|file| file.1[0]).eq(*b"2143"));
+
+        // An export that is exported again stays the same.
+        struct Export(Vec<(String, Vec<u8>)>);
+        impl Files for Export {
+            fn load(&self, _: &str, path: &str) -> Result<(String, Vec<u8>)> {
+                Ok(self.0.iter().find(|file| file.0 == path).unwrap().clone())
+            }
+        }
+        let again = Source::link(&source.text, &Export(files.clone())).unwrap();
+        assert_eq!(again.text, source.text);
+        assert!(again.assets.iter().map(content).eq(files));
     }
     #[test]
     fn include_errors_name_the_file_and_line() {
