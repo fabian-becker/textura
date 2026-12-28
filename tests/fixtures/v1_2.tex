@@ -1,0 +1,24 @@
+// Every function and option of Textura 1.2.0. Frozen: tests/compat.rs compares its render.
+seed = 77
+grit = fbm(24, 3)
+soft = noise(5)
+bend = (soft - 0.5) * 0.04
+wall = warp(bricks(6, 3, 0.05, 0.08), bend, -bend)
+cell = voronoi(6, bend, 0.02)
+plain = voronoi(9)
+turned = rotate(bricks(4, 2, 0.06, 0.1), 2, -1)
+brushed = directional_noise(4, 40)
+marks = scratches(7, 0.05, -35)
+grid = checker(4, 6)
+studs = dots(5, 4, 0.3, 0.12)
+band = wave(3, 1, cell.distance * 0.5)
+relief = min(max(wall * 0.6, cell * 0.4), 0.8) + studs * 0.1 + turned * 0.05 - marks * 0.04
+worn = slope_blur(erode(relief, 0.01), grit, 0.02)
+ridge = curvature(worn, 0.015)
+open = occlusion(worn, 0.04, 0.05)
+tone = ramp(wall.id, 0, "#3a2a22", 0.5, "#a06040", 1, "#d8c0a0") * (0.7 + grit / 2)
+stone = surface(albedo=mix(tone, "#4a5a66", plain.id * 0.5), height=worn, roughness=0.5 + grit * 0.4)
+metal = layer(preset("steel"), preset("rust"), smoothstep(0.4, 0.6, fbm(4, 5)))
+base = layer(preset("concrete"), metal, threshold(0.5, grid))
+mask = clamp(abs(band - 0.5) * 3 - brushed + (ridge - 0.5) * 2)
+pbr(layer(stone, base, mask), strength=0.02, ao=open, preview_tint="#ffe0c0")
