@@ -7,10 +7,11 @@ use crate::image::Image;
 use crate::lang::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use filters::Field;
 use patterns::{
-    Unit, bricks, cells, grid, herringbone, hexagons, mix, noise, scratches, shape, smooth,
+    Unit, bricks, cell, cells, fbm, grid, herringbone, hexagons, mix, noise, scratches, shape,
+    smooth,
 };
 use scatter::{Layout, Sprite};
-use scene::{Key, Scene};
+use scene::{Key, Scene, whole_squares};
 use std::{
     collections::HashMap,
     f32::consts::{SQRT_2, TAU},
@@ -32,8 +33,8 @@ struct State {
 impl State {
     fn new(scene: &Scene) -> Self {
         Self {
-            values: vec![[0.0; 3]; scene.nodes.len()],
-            units: vec![[0.0; 4]; scene.nodes.len()],
+            values: vec![[0.0; 3]; scene.program.nodes.len()],
+            units: vec![[0.0; 4]; scene.program.nodes.len()],
         }
     }
 }
@@ -48,9 +49,9 @@ struct Ready {
 impl Ready {
     fn new(scene: &Scene) -> Self {
         Self {
-            fields: scene.nodes.iter().map(|_| None).collect(),
-            layouts: vec![None; scene.nodes.len()],
-            images: vec![None; scene.nodes.len()],
+            fields: scene.program.nodes.iter().map(|_| None).collect(),
+            layouts: vec![None; scene.program.nodes.len()],
+            images: vec![None; scene.program.nodes.len()],
         }
     }
 }
@@ -60,14 +61,14 @@ impl Scene<'_> {
     // input becomes a leaf; unrelated generators are skipped on filter passes.
     fn plan(&self, roots: &[usize], ready: &Ready) -> Vec<Step> {
         let fields = &ready.fields;
-        let mut needed = vec![false; self.nodes.len()];
+        let mut needed = vec![false; self.program.nodes.len()];
         // A raster holds values only: a node whose unit is asked for has to run again.
         let mut whole = needed.clone();
         let mut steps = Vec::new();
         for &root in roots {
             needed[root] = true
         }
-        for (i, mut node) in self.nodes.iter().copied().enumerate().rev() {
+        for (i, mut node) in self.program.nodes.iter().copied().enumerate().rev() {
             if !needed[i] {
                 continue;
             }
@@ -101,17 +102,22 @@ impl Scene<'_> {
     /// Rough time that these steps take at one pixel. The unit is the slowest filter, about half
     /// a microsecond.
     fn effort(&self, steps: &[Step]) -> f64 {
-        let effort = |step: &Step| match self.nodes[step.node] {
-            _ if step.cached => 0.0,
-            Op::Number(_) | Op::Color(_) => 0.0,
-            Op::Filter(..) => 1.0,
-            Op::Cells(..) => 0.5,
-            Op::Fbm(_, octaves) => 0.05 * octaves as f64,
-            Op::Scatter(k) => {
-                let scatter = &self.program.scatters[k];
-                0.1 + 0.02 * scatter.layers as f64 + 0.2 * scatter.cover() as f64
+        let effort = |step: &Step| {
+            // Cells that lie askew on their tile take longer to find.
+            let askew = !self.meshes[step.node].upright();
+            let find = if askew { 2.0 } else { 1.0 };
+            match self.program.nodes[step.node] {
+                _ if step.cached => 0.0,
+                Op::Number(_) | Op::Color(_) => 0.0,
+                Op::Filter(..) => 1.0,
+                Op::Cells(..) => 0.5 * find,
+                Op::Fbm(_, octaves) => 0.05 * octaves as f64 * find,
+                Op::Scatter(k) => {
+                    let scatter = &self.program.scatters[k];
+                    0.1 + 0.02 * scatter.layers as f64 + 0.2 * scatter.cover() as f64
+                }
+                _ => 0.1 * find,
             }
-            _ => 0.1,
         };
         0.1 + steps.iter().map(effort).sum::<f64>()
     }
@@ -132,7 +138,7 @@ impl Scene<'_> {
                 values[i] = [field.data[index]; 3];
                 continue;
             }
-            let (node, [a, b]) = (self.nodes[i], self.sides[i]);
+            let (node, mesh) = (self.program.nodes[i], &self.meshes[i]);
             let moved = self.program.uvs[i];
             let (u, v) = moved.map_or((u, v), |uv| (values[uv][0], values[uv][1]));
             let mut pattern = |(relief, unit): (f32, Unit)| {
@@ -147,8 +153,8 @@ impl Scene<'_> {
                 }
                 Op::Map(f, a) => values[a].map(f),
                 Op::Zip(f, a, b) => std::array::from_fn(|k| f(values[a][k], values[b][k])),
-                Op::Directional(x, y) => [noise((u, v), [x, y], seed); 3],
-                Op::Scratches(n, width, angle) => [scratches((u, v), n, width, angle, seed); 3],
+                Op::Directional(..) => [noise(mesh.point((u, v)), mesh, seed); 3],
+                Op::Scratches(_, width, angle) => [scratches((u, v), mesh, width, angle, seed); 3],
                 Op::Filter(source, filter) => {
                     [fields[source]
                         .as_ref()
@@ -156,30 +162,16 @@ impl Scene<'_> {
                         .filter(index, filter, fields); 3]
                 }
                 Op::Transform(..) => unreachable!("prepared as a raster"),
-                Op::Fbm(scale, count) => {
-                    let finer = |octave: u32| scale.map(|n| n << octave);
-                    let (mut value, mut sum, mut weight) = (0.0, 0.0, 1.0);
-                    for octave in 0..count {
-                        let seed = seed.wrapping_add(octave);
-                        value += weight * noise((u, v), finer(octave), seed);
-                        sum += weight;
-                        weight *= 0.5;
-                    }
-                    [value / sum; 3]
-                }
-                Op::Bricks(r, c, gap, bevel) => {
-                    pattern(bricks((u, v), (r, c), [a, b], (gap, bevel), seed))
-                }
-                Op::Grid(c, r, gap, bevel) => {
-                    pattern(grid((u, v), (c, r), [a, b], (gap, bevel), seed))
-                }
-                Op::Hexagons(n, gap, bevel) => pattern(hexagons((u, v), n, (gap, bevel), seed)),
-                Op::Herringbone(n, ratio, gap, bevel) => {
-                    pattern(herringbone((u, v), n, ratio, (gap, bevel), seed))
+                Op::Fbm(_, octaves) => [fbm((u, v), mesh, octaves, seed); 3],
+                Op::Bricks(_, _, gap, bevel) => pattern(bricks((u, v), mesh, (gap, bevel), seed)),
+                Op::Grid(_, _, gap, bevel) => pattern(grid((u, v), mesh, (gap, bevel), seed)),
+                Op::Hexagons(_, gap, bevel) => pattern(hexagons((u, v), mesh, (gap, bevel), seed)),
+                Op::Herringbone(_, ratio, gap, bevel) => {
+                    pattern(herringbone((u, v), mesh, ratio, (gap, bevel), seed))
                 }
                 Op::Unit(a, part) => [units[a][part as usize]; 3],
-                Op::Wave(x, y, p) => {
-                    [0.5 + 0.5 * (TAU * (u * x as f32 + v * y as f32 + values[p][0])).sin(); 3]
+                Op::Wave(_, _, p) => {
+                    [0.5 + 0.5 * (TAU * (mesh.point((u, v)).0 + values[p][0])).sin(); 3]
                 }
                 Op::Mix(a, b, t) => std::array::from_fn(|k| {
                     mix(values[a][k], values[b][k], values[t][0].clamp(0.0, 1.0))
@@ -196,39 +188,44 @@ impl Scene<'_> {
                         0.0
                     }; 3]
                 }
-                Op::Checker(x, y) => [((u * x as f32).floor() + (v * y as f32).floor()) % 2.0; 3],
-                Op::Dots(x, y, r, f) => {
-                    let dx = (u * x as f32).fract() - 0.5;
-                    let dy = (v * y as f32).fract() - 0.5;
+                Op::Checker(..) => {
+                    let (x, y) = mesh.point((u, v));
+                    [((cell(x).0 + cell(y).0) & 1) as f32; 3]
+                }
+                Op::Dots(_, _, r, f) => {
+                    let (x, y) = mesh.point((u, v));
+                    let (dx, dy) = (cell(x).1 - 0.5, cell(y).1 - 0.5);
                     [smooth((r - (dx * dx + dy * dy).sqrt()) / f); 3]
                 }
                 Op::Shape(kind, bevel) => {
-                    // It keeps its size, unless the tile is smaller than usual.
-                    let short = a.min(b).min(1.0);
-                    let (x, y) = ((u - 0.5) * a / short, (v - 0.5) * b / short);
+                    let (x, y) = mesh.point((u, v));
+                    let [a, b] = mesh.size;
+                    let (x, y) = ((cell(x).1 - 0.5) * a, (cell(y).1 - 0.5) * b);
                     [shape(x, y, kind, bevel); 3]
                 }
                 Op::Scatter(_) => pattern(ready.layouts[i].as_ref().unwrap().at(u, v)),
-                Op::Image(_, [across, down]) => {
-                    let (u, v) = (u * across as f32, v * down as f32);
+                Op::Image(_) => {
+                    let (u, v) = mesh.point((u, v));
                     let [r, g, b, alpha] = ready.images[i].as_ref().unwrap().at(u, v);
                     units[i] = [0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0, 0.0, alpha];
                     [r, g, b]
                 }
-                Op::Cells(n, warp) => {
-                    let (dx, dy) = warp
-                        .map(|(dx, dy)| (values[dx][0], values[dy][0]))
-                        .unwrap_or_default();
-                    pattern(cells(u + dx / a, v + dy / b, n, seed))
+                Op::Cells(_, warp) => {
+                    let step = warp.map(|(dx, dy)| (values[dx][0], values[dy][0]));
+                    let (du, dv) = self.tiles[i].step(step.unwrap_or_default());
+                    pattern(cells((u + du, v + dv), mesh, seed))
                 }
                 Op::Ramp(a, b, x, lo, hi) => {
                     let t = ((values[x][0] - lo) / (hi - lo)).clamp(0.0, 1.0);
                     std::array::from_fn(|k| mix(values[a][k], values[b][k], t))
                 }
-                Op::Warp(dx, dy) => [u + values[dx][0] / a, v + values[dy][0] / b, 0.0].map(wrap),
-                Op::Rotate(turn) => {
-                    let [p, q, r, s] = turn.map(|n| n as f32);
-                    [p * u + q * v, r * v - s * u, 0.0].map(wrap)
+                Op::Warp(dx, dy) => {
+                    let (du, dv) = self.tiles[i].step((values[dx][0], values[dy][0]));
+                    [u + du, v + dv, 0.0].map(wrap)
+                }
+                Op::Rotate(..) => {
+                    let (x, y) = mesh.point((u, v));
+                    [x, y, 0.0].map(wrap)
                 }
                 Op::At(x, y) => [values[x][0] + 0.5, values[y][0] + 0.5, 0.0].map(wrap),
             };
@@ -362,11 +359,12 @@ struct Budget {
     inputs: usize,
     bytes: usize,
     effort: f64,
-    /// Pixels of the map, which the effort is measured by.
-    pixels: usize,
-    /// Nothing is drawn: a first round adds up what the second one takes, so that a greedy
-    /// program is refused at once.
+    /// Width and height of the map. Its pixels measure the effort.
+    map: [usize; 2],
+    /// Nothing is drawn, only added up.
     rehearsal: bool,
+    /// The program was refused because a pattern does not fit the shape of the map.
+    misfit: bool,
     /// All pieces so far. Without sharing them, every copy of a scatter would have its own, and
     /// scatters inside stamps would be laid out exponentially often.
     layouts: HashMap<Key, Arc<Layout>>,
@@ -399,7 +397,8 @@ impl Budget {
         effort: f64,
     ) -> Result<(), String> {
         self.effort += points as f64 * effort;
-        if self.effort > (MAX_EFFORT * self.pixels.max(FEWEST_PIXELS)) as f64 {
+        let [width, height] = self.map;
+        if self.effort > (MAX_EFFORT * (width * height).max(FEWEST_PIXELS)) as f64 {
             let message = "this takes too long to draw. Every stamp, chance, filter input and moved image evaluates all that it is made of once more: make them of fewer nodes, or use fewer or smaller pieces";
             return Err(scene.program.error(node, message));
         }
@@ -411,16 +410,24 @@ impl Budget {
 /// filters and scatters can be chained. Ordinary graphs need neither.
 fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready, String> {
     let mut ready = Ready::new(scene);
-    for (node, op) in scene.nodes.iter().enumerate() {
+    for (node, op) in scene.program.nodes.iter().enumerate() {
         if let Op::Scatter(k) = *op {
             ready.layouts[node] = budget.layouts.get(&scene.key(node, k)).cloned();
         }
     }
     let steps = scene.plan(roots, &ready);
+    if let Some(step) = steps.iter().find(|step| scene.misfits[step.node]) {
+        budget.misfit = true;
+        let [width, height] = budget.map;
+        let message = format!(
+            "this pattern cannot tile a map of {width}x{height} without being stretched; try other counts or directions"
+        );
+        return Err(scene.program.error(step.node, &message));
+    }
     // Each field to keep, and the first filter that needs it.
     let mut kept = std::collections::BTreeMap::new();
     for &Step { node, .. } in &steps {
-        match scene.nodes[node] {
+        match scene.program.nodes[node] {
             Op::Filter(src, filter) => {
                 kept.entry(src).or_insert(node);
                 if let Filter::SlopeBlur(guide, _) = filter {
@@ -434,21 +441,21 @@ fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready,
         }
     }
     for Step { node, .. } in steps {
-        match scene.nodes[node] {
+        match scene.program.nodes[node] {
             Op::Scatter(k) if ready.layouts[node].is_none() => {
                 ready.layouts[node] = Some(lay_out(scene, node, k, &ready, budget)?);
             }
-            Op::Image(k, copies) => {
-                let image = scaled(scene, node, (k, copies), &ready, budget)?;
+            Op::Image(k) => {
+                let image = scaled(scene, node, k, &ready, budget)?;
                 ready.images[node] = Some(image);
             }
             _ => {}
         }
         // A raster may read those of lower nodes, so take them in order as well.
         if let Some(&filter) = kept.get(&node) {
-            let (width, height, unit) = (scene.width, scene.height, scene.unit);
+            let (width, height) = (scene.width, scene.height);
             budget.keep(scene, filter, 1, width * height * size_of::<f32>())?;
-            let (source, transform) = match scene.nodes[node] {
+            let (source, transform) = match scene.program.nodes[node] {
                 Op::Transform(source, how) => (source, Some(how)),
                 _ => (node, None),
             };
@@ -457,7 +464,7 @@ fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready,
             let field = Field {
                 width,
                 height,
-                unit,
+                unit: scene.unit as f32 / scene.tile.scale().0,
                 data,
             };
             if transform.is_some() {
@@ -472,8 +479,8 @@ fn prepare(scene: &Scene, roots: &[usize], budget: &mut Budget) -> Result<Ready,
     Ok(ready)
 }
 
-/// How far the coordinate node `uv` usually moves from one pixel to the next, across and down.
-/// The rehearsal only adds up what that takes, for `node`.
+/// How far image `node` usually moves from one pixel to the next where coordinate node `uv` puts
+/// it, across and down the picture. The rehearsal only adds up what that takes.
 fn footprint(
     scene: &Scene,
     uv: usize,
@@ -496,7 +503,9 @@ fn footprint(
     let mut at = |x: usize, y: usize| {
         let (x, y) = (x % width, y % height);
         scene.sample(scene.place(x, y), y * width + x, &steps, ready, &mut state)?;
-        Ok::<_, String>(state.values[uv])
+        let [u, v, _] = state.values[uv];
+        let (x, y) = scene.meshes[node].point((u, v));
+        Ok::<_, String>([x, y])
     };
     // Follow both diagonals, since a coordinate may well be the same along rows or columns.
     let mut found = [[0.0f32; 2]; 2];
@@ -530,34 +539,38 @@ fn footprint(
     let [falling, rising] = found;
     Ok([0, 1].map(|axis| falling[axis].hypot(rising[axis]) / SQRT_2))
 }
-/// Image `k` at the resolution at which `node` reads it, with `copies` of it on its tile.
+/// Image `k` at the resolution at which `node` reads it.
 fn scaled(
     scene: &Scene,
     node: usize,
-    (k, copies): (usize, [i32; 2]),
+    k: usize,
     ready: &Ready,
     budget: &mut Budget,
 ) -> Result<Arc<Image>, String> {
     let image = &scene.program.images[k];
-    let steps = match scene.program.uvs[node] {
-        None => [scene.width, scene.height].map(|pixels| 1.0 / pixels as f32),
+    let [across, down] = match scene.program.uvs[node] {
+        None => {
+            let (width, height) = (1.0 / scene.width as f32, 1.0 / scene.height as f32);
+            let right = scene.meshes[node].point((width, 0.0));
+            let below = scene.meshes[node].point((0.0, height));
+            [right.0.hypot(below.0), right.1.hypot(below.1)]
+        }
         Some(uv) => footprint(scene, uv, ready, (budget, node))?,
     };
     if budget.rehearsal {
         return Ok(image.clone());
     }
-    let fit = |texels: usize, axis: usize| {
-        let step = steps[axis] * copies[axis] as f32;
+    let fit = |texels: usize, step: f32| {
         let wanted = (1.0 / step.max(1e-6)).round() as usize;
         texels.min(wanted.max(1))
     };
-    let (width, height) = (fit(image.width, 0), fit(image.height, 1));
+    let (width, height) = (fit(image.width, across), fit(image.height, down));
     if (width, height) == (image.width, image.height) {
         return Ok(image.clone());
     }
-    let twin = ready.images.iter().zip(&scene.nodes);
+    let twin = ready.images.iter().zip(&scene.program.nodes);
     let twin = twin.filter_map(|(image, op)| {
-        let same = matches!(op, Op::Image(other, _) if *other == k);
+        let same = matches!(op, Op::Image(other) if *other == k);
         image.as_ref().filter(|_| same)
     });
     let mut twin = twin.filter(|image| (image.width, image.height) == (width, height));
@@ -582,9 +595,10 @@ fn lay_out(
     if let Some(layout) = budget.layouts.get(&key) {
         return Ok(layout.clone());
     }
-    let (program, sides, unit) = (scene.program, scene.sides[node], scene.unit);
+    let (program, unit) = (scene.program, scene.unit);
+    let (tile, mesh) = (scene.tiles[node], scene.meshes[node]);
     let scatter = &program.scatters[k];
-    budget.keep(scene, node, 0, Layout::bytes(scatter, sides, unit))?;
+    budget.keep(scene, node, 0, Layout::bytes(scatter, tile, &mesh, unit))?;
     let fine = Sprite::resolution(scatter, unit);
     let square = Scene::new(program, fine, fine);
     let stamp = prepare(&square, &[scatter.stamp], budget)?;
@@ -592,9 +606,9 @@ fn lay_out(
     let samples = raster(&square, &stamp, &[scatter.stamp], (budget, node), collect)?;
 
     // The chance lies on the same tile as the pieces, which need not be the whole map.
-    let other = Scene::on(program, sides, unit);
+    let other = Scene::on(program, tile, unit);
     let other_ready;
-    let (scene, ready) = if sides == scene.whole() {
+    let (scene, ready) = if tile == scene.tile {
         (scene, ready)
     } else {
         other_ready = prepare(&other, &[scatter.chance], budget)?;
@@ -602,7 +616,7 @@ fn lay_out(
     };
     let steps = scene.plan(&[scatter.chance], ready);
     // One thread places the pieces, which takes about as long as a filter for each.
-    let pieces = Layout::pieces(scatter, sides);
+    let pieces = mesh.count() * scatter.layers as usize;
     budget.work(scene, node, pieces, (1.0 + scene.effort(&steps)) * 4.0)?;
     let layout = if budget.rehearsal {
         Layout::default()
@@ -615,11 +629,35 @@ fn lay_out(
             Ok(state.values[scatter.chance][0])
         };
         let sprite = Sprite::new(&samples, fine);
-        Layout::new(scatter, sprite, sides, unit, program.seed, chance)?
+        Layout::new(scatter, sprite, (tile, &mesh), unit, program.seed, chance)?
     };
     let layout = Arc::new(layout);
     budget.layouts.insert(key, layout.clone());
     Ok(layout)
+}
+
+/// Add up what `roots` take on a map, so that a greedy program is refused before anything is
+/// drawn. Where a pattern does not fit the map, name a size that works: one that was tried.
+fn rehearse(program: &Program, roots: &[usize], map: [usize; 2]) -> Result<(), String> {
+    let attempt = |map: [usize; 2]| {
+        let scene = Scene::new(program, map[0], map[1]);
+        let mut budget = Budget {
+            map,
+            rehearsal: true,
+            ..Budget::default()
+        };
+        let sum = prepare(&scene, roots, &mut budget)
+            .and_then(|ready| raster(&scene, &ready, roots, (&mut budget, roots[0]), |_| ()));
+        sum.map_err(|error| (error, budget.misfit))
+    };
+    let Err((error, misfit)) = attempt(map) else {
+        return Ok(());
+    };
+    let mut sizes = whole_squares(map).into_iter().filter(|_| misfit);
+    Err(match sizes.find(|&size| attempt(size).is_ok()) {
+        Some([width, height]) => format!("{error}, or use {width}x{height}"),
+        None => error,
+    })
 }
 
 pub fn bake(program: &Program, width: usize, height: usize) -> Result<Maps, String> {
@@ -632,25 +670,22 @@ pub fn bake(program: &Program, width: usize, height: usize) -> Result<Maps, Stri
     roots.extend(program.ao);
     roots.extend(program.emission.map(|(color, _)| color));
     roots.extend(program.opacity.map(|(mask, _)| mask));
+    let map = [width, height];
+    rehearse(program, &roots, map)?;
     let scene = Scene::new(program, width, height);
-    let draw = |rehearsal| {
-        let mut budget = Budget {
-            pixels: width * height,
-            rehearsal,
-            ..Budget::default()
-        };
-        let ready = prepare(&scene, &roots, &mut budget)?;
-        let collect = |values: &[Rgb]| program.pixel(values);
-        raster(
-            &scene,
-            &ready,
-            &roots,
-            (&mut budget, program.albedo),
-            collect,
-        )
+    let mut budget = Budget {
+        map,
+        ..Budget::default()
     };
-    draw(true)?;
-    let pixels = draw(false)?;
+    let ready = prepare(&scene, &roots, &mut budget)?;
+    let collect = |values: &[Rgb]| program.pixel(values);
+    let pixels = raster(
+        &scene,
+        &ready,
+        &roots,
+        (&mut budget, program.albedo),
+        collect,
+    )?;
     Ok(Maps {
         width,
         height,

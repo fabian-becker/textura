@@ -72,8 +72,10 @@ Noise calls with identical inputs share the same pattern. Values clamp to 0..1
 at export.
 Longer maps: --size 1024x512, over MCP size and height, one side up to 16 times the other.
 All counts and lengths ("tile width") refer to the shorter side, and the longer side shows
-more of the same: nothing is stretched, counts are rounded so that it tiles. A count of 0 in
-grid is one tile across the whole map: for a trim sheet, select strips with
+more of the same: nothing is stretched, counts are rounded so that it tiles. Hexagons,
+herringbones and patterns turned by rotate cannot be rounded that way and do not fit every
+size: the error then names one that works. Whole squares (2:1, 3:1) fit all.
+A count of 0 in grid is one tile across the whole map: for a trim sheet, select strips with
 v = grid(0, 0).y + 0.5 and put parts along them with grid(12, 0). Give meshes UVs with the
 proportions of the map.
 
@@ -131,7 +133,8 @@ proportions of the map.
   hexagons(n, gap, bevel): about n across, corner up. n is rounded to a count that tiles and
   stays regular: 5, 7, 9, 10, 12, 14, 16 and so on.
   herringbone(n, ratio, gap, bevel): planks 2..16 times as long as wide, 2*ratio*n widths
-  across the tile (more on maps like 4:3, where few counts fit both sides). rotate(herringbone(1, 6, 0.03, 0.07), 1, 1) is the usual zigzag floor.
+  across the tile. rotate(herringbone(1, 6, 0.03, 0.07), 1, 1) is the usual zigzag floor; on
+  wide maps, 1, -1 fits every size.
   Counts 1..512 (herringbone 1..64); gap >= 0, bevel > 0, gap + 2*bevel <= 1, in row heights,
   shorter tile sides or widths. Without gap and bevel, all but bricks slope from each edge to
   the center.

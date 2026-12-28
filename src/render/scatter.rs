@@ -1,7 +1,7 @@
 //! Stamps scattered over the tile: the stamp as a small image, a table of pieces, and bins
 //! that list the pieces over each part of the tile, topmost first.
 use super::patterns::{Unit, hash, mix};
-use super::scene::{Sides, along};
+use super::scene::{Mesh, Sides, Tile, along};
 use crate::lang::Scatter;
 use std::f32::consts::SQRT_2;
 
@@ -104,64 +104,64 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    fn bins(n: i32, sides: Sides) -> [usize; 2] {
-        sides.map(|side| along((n * 2).clamp(16, 256), side) as usize)
+    /// For `n` pieces along a unit.
+    fn bins(n: f32, sides: Sides) -> [usize; 2] {
+        sides.map(|side| along((n as i32 * 2).clamp(16, 256), side) as usize)
     }
     /// The most memory that a scatter can take on a tile with `unit` pixels per unit of length.
-    pub fn bytes(scatter: &Scatter, sides: Sides, unit: usize) -> usize {
+    pub fn bytes(scatter: &Scatter, tile: Tile, mesh: &Mesh, unit: usize) -> usize {
         // All levels together have a third more texels than the first.
         let texels = (Sprite::resolution(scatter, unit) / 2).pow(2) * 4 / 3;
-        let bins = Self::bins(scatter.n, sides);
+        let n = scatter.n as f32 * tile.scale().0;
+        let bins = Self::bins(n, tile.sides);
         // A turned square is up to sqrt(2) as wide and can begin and end in the middle of a bin.
-        let width = SQRT_2 * scatter.size.1 / scatter.n as f32;
-        let under = |k: usize| (width / sides[k] * bins[k] as f32) as usize + 2;
+        let width = SQRT_2 * scatter.size.1 / n;
+        let under = |k: usize| (width / tile.sides[k] * bins[k] as f32) as usize + 2;
         let piece = size_of::<Piece>() + under(0) * under(1) * size_of::<Entry>();
-        texels * size_of::<[f32; 2]>()
-            + Self::pieces(scatter, sides) * piece
-            + bins[0] * bins[1] * size_of::<u32>()
-    }
-    pub fn pieces(scatter: &Scatter, sides: Sides) -> usize {
-        let [columns, rows] = sides.map(|side| along(scatter.n, side) as usize);
-        columns * rows * scatter.layers as usize
+        let pieces = mesh.count() * scatter.layers as usize;
+        texels * size_of::<[f32; 2]>() + pieces * piece + bins[0] * bins[1] * size_of::<u32>()
     }
     /// `chance` gives the probability that a piece centered at a point is there.
     pub fn new(
         scatter: &Scatter,
         sprite: Sprite,
-        sides: Sides,
+        (tile, mesh): (Tile, &Mesh),
         unit: usize,
         seed: u32,
         mut chance: impl FnMut(f32, f32) -> Result<f32, String>,
     ) -> Result<Self, String> {
-        let [a, b] = sides;
-        let [columns, rows] = sides.map(|side| along(scatter.n, side));
+        let sides @ [a, b] = tile.sides;
+        // On a turned tile, all pieces are turned and smaller.
+        let (scale, turned) = tile.scale();
+        let n = scatter.n as f32 * scale;
         let seed = seed ^ scatter.seed.wrapping_mul(0x9e3779b9);
         let mut placed = Vec::new();
         for layer in 0..scatter.layers {
             // Shift every other layer by half a cell, so that together they close gaps.
             let shift = [(0.0, 0.0), (0.5, 0.5), (0.5, 0.0), (0.0, 0.5)][layer as usize % 4];
-            for cell in 0..columns * rows {
-                let (i, j) = (cell % columns, cell / columns);
+            for (i, j) in mesh.cells() {
                 let random = |k: u32| hash(i, j, seed ^ (0x5ca7_7e00 + (layer as u32 * 16 + k)));
                 let within = |(lo, hi): (f32, f32), k| mix(lo, hi, random(k));
-                let center = |cell: i32, count: i32, shift: f32, k| {
+                let center = |cell: i32, shift: f32, k| {
                     let jitter = scatter.jitter * (random(k) - 0.5);
-                    ((cell as f32 + 0.5 + shift + jitter) / count as f32).rem_euclid(1.0)
+                    cell as f32 + 0.5 + shift + jitter
                 };
-                let (x, y) = (center(i, columns, shift.0, 0), center(j, rows, shift.1, 1));
+                let (x, y) = mesh.place((center(i, shift.0, 0), center(j, shift.1, 1)));
+                let (x, y) = (x.rem_euclid(1.0), y.rem_euclid(1.0));
                 if random(2) >= chance(x, y)? {
                     continue;
                 }
-                let scale = within(scatter.size, 3);
-                let width = scale / scatter.n as f32;
-                let (sin, cos) = within(scatter.turn, 4).to_radians().sin_cos();
+                let size = within(scatter.size, 3);
+                let width = size / n;
+                let turn = within(scatter.turn, 4).to_radians() + turned;
+                let (sin, cos) = turn.sin_cos();
                 let texels = sprite.levels[0].0 as f32 / (width * unit as f32);
                 let level = texels.log2().max(0.0) as usize;
                 let piece = Piece {
                     cos: cos / width,
                     sin: sin / width,
                     // A smaller piece is also flatter, so all have the same slopes.
-                    value: within(scatter.value, 5) * scale / scatter.size.1,
+                    value: within(scatter.value, 5) * size / scatter.size.1,
                     order: (layer as f32 + random(6)) / scatter.layers as f32,
                     id: random(7),
                     level: level.min(sprite.levels.len() - 1),
@@ -173,7 +173,7 @@ impl Layout {
         // equal pieces stay in the order of their cells.
         placed.sort_by(|a, b| b.0.order.total_cmp(&a.0.order));
 
-        let bins = Self::bins(scatter.n, sides);
+        let bins = Self::bins(n, sides);
         let [left, right, top, bottom] = sprite.bounds;
         // Bins under the bounding box of each turned piece, in unwrapped numbers.
         let boxes: Vec<_> = placed
@@ -308,23 +308,41 @@ mod tests {
                 stack: 0.5,
                 seed: 0,
             };
-            for sides in [[1.0, 1.0], [2.0, 1.0], [1.0, 3.7], [0.2, 0.2], [16.0, 1.0]] {
+            for (sides, turn) in [
+                ([1.0, 1.0], [1, 0]),
+                ([2.0, 1.0], [1, 0]),
+                ([1.0, 3.7], [1, 0]),
+                ([16.0, 1.0], [1, 0]),
+                ([1.0, 2.0], [1, 1]),
+                ([3.0, 1.0], [-3, 2]),
+            ] {
                 if n > 50 && sides[0] > 2.0 {
                     continue;
                 }
+                let tile = Tile {
+                    sides,
+                    turn: turn.map(i64::from),
+                };
+                let ([a, b], [x, y]) = (sides.map(|side| along(n, side)), turn);
+                let mesh = Mesh {
+                    across: [a * x, -a * y],
+                    down: [b * y, b * x],
+                    size: [1.0; 2],
+                };
                 let unit = 64;
                 let fine = Sprite::resolution(&scatter, unit);
                 let sprite = Sprite::new(&vec![1.0; fine * fine], fine);
-                let made = Layout::new(&scatter, sprite, sides, unit, 1, |_, _| Ok(1.0)).unwrap();
+                let made = Layout::new(&scatter, sprite, (tile, &mesh), unit, 1, |_, _| Ok(1.0));
+                let made = made.unwrap();
                 let texels: usize = made.sprite.levels.iter().map(|level| level.1.len()).sum();
                 let used = texels * size_of::<[f32; 2]>()
                     + made.pieces.len() * size_of::<Piece>()
                     + made.entries.len() * size_of::<Entry>()
                     + made.starts.len() * size_of::<u32>();
-                let most = Layout::bytes(&scatter, sides, unit);
+                let most = Layout::bytes(&scatter, tile, &mesh, unit);
                 assert!(
                     used <= most && most < used * 4,
-                    "{n} {size} {sides:?}: {used} {most}"
+                    "{n} {size} {sides:?} {turn:?}: {used} {most}"
                 );
             }
         }

@@ -138,7 +138,7 @@ pub(super) struct Field {
     pub width: usize,
     pub height: usize,
     /// Pixels per unit of length.
-    pub unit: usize,
+    pub unit: f32,
     pub data: Vec<f32>,
 }
 impl Field {
@@ -156,7 +156,7 @@ impl Field {
 
     pub fn transform(mut self, how: Transform) -> Self {
         self.data = match how {
-            Transform::Blur(radius) => self.blur(radius * self.unit as f32),
+            Transform::Blur(radius) => self.blur(radius * self.unit),
             Transform::Distance => self.distance(),
         };
         self
@@ -182,9 +182,7 @@ impl Field {
         let across = to_outline(&transposed(&self.data, w), h);
         let down = transposed(&to_outline(&self.data, w), h);
         let nearer = across.iter().zip(&down).map(|(a, b)| a.min(*b));
-        nearer
-            .map(|d| d.min(w.max(h) as f32) / self.unit as f32)
-            .collect()
+        nearer.map(|d| d.min(w.max(h) as f32) / self.unit).collect()
     }
 
     pub fn filter(&self, i: usize, op: Filter, fields: &[Option<Field>]) -> f32 {
@@ -196,7 +194,7 @@ impl Field {
             Filter::Curvature(r) => {
                 let mut sum = 0.0;
                 for (dx, dy) in RAYS {
-                    sum += center - sample(dx, dy, r * n as f32);
+                    sum += center - sample(dx, dy, r * n);
                 }
                 (0.5 + sum / 8.0).clamp(0.0, 1.0)
             }
@@ -205,14 +203,14 @@ impl Field {
                 let mut low = center;
                 for (dx, dy) in RAYS {
                     for step in [0.5, 1.0] {
-                        low = low.min(sample(dx, dy, step * r * n as f32));
+                        low = low.min(sample(dx, dy, step * r * n));
                     }
                 }
                 low
             }
             Filter::SlopeBlur(guide, r) => {
                 let guide = fields[guide].as_ref().unwrap();
-                let step = (r * n as f32 * 0.25).max(1.0);
+                let step = (r * n * 0.25).max(1.0);
                 let gx = guide.at(x + step, y) - guide.at(x - step, y);
                 let gy = guide.at(x, y + step) - guide.at(x, y - step);
                 // A flat guide is an exact identity. Cap displacement at r.
@@ -220,7 +218,7 @@ impl Field {
                 if length == 0.0 {
                     return center;
                 }
-                let scale = r * n as f32 / length.max(0.25);
+                let scale = r * n / length.max(0.25);
                 let mut sum = 0.0;
                 for k in 1..=4 {
                     sum += sample(gx, gy, scale * k as f32 * 0.25) - center;
@@ -233,8 +231,8 @@ impl Field {
                 for (dx, dy) in RAYS {
                     let mut slope = 0.0f32;
                     for step in [0.125, 0.25, 0.5, 1.0] {
-                        let dist = (r * step).max(1.0 / n as f32);
-                        let rise = sample(dx, dy, dist * n as f32) - center;
+                        let dist = (r * step).max(1.0 / n);
+                        let rise = sample(dx, dy, dist * n) - center;
                         slope = slope.max(rise * depth / dist);
                     }
                     blocked += slope / slope.hypot(1.0);

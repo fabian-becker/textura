@@ -1,7 +1,7 @@
 # Textura function gallery
 
 Every building block, rendered by Textura as `pbr(albedo=…)` at 192 px with `seed = 7`.
-All fields tile seamlessly, on maps of any proportions. Signatures, ranges and limits are in the
+All fields tile seamlessly, also on maps that are not square. Signatures, ranges and limits are in the
 [language reference](language.md); combine fields with `mix`, `min`, `max`, `abs`,
 `clamp` and `+ - * /`.
 

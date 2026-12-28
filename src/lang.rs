@@ -15,24 +15,25 @@ const MAX_DEPTH: u8 = 100;
 /// functions that call others twice double their number with each level.
 const MAX_REPLAY: usize = 200_000;
 
-/// Pairs of counts are for a square tile here, columns first unless stated otherwise. The
-/// renderer replaces them by those for the shape of the map.
+/// Counts are for a square tile, columns first unless stated otherwise. The renderer fits them
+/// to the shape of the map.
 #[derive(Clone, Copy)]
 pub enum Op {
     Number(f32),
     Color(Rgb),
     Binary(char, Id, Id),
-    Fbm([i32; 2], u32),
+    Fbm(i32, u32),
     Directional(i32, i32),
-    Scratches([i32; 2], f32, f32),
+    Scratches(i32, f32, f32),
     Filter(Id, Filter),
     Transform(Id, Transform),
     /// Rows, columns, gap and bevel.
     Bricks(i32, i32, f32, f32),
     Grid(i32, i32, f32, f32),
-    Hexagons([i32; 2], f32, f32),
+    /// About how many across, then gap and bevel.
+    Hexagons(i32, f32, f32),
     /// Repeats and the length of a plank in widths, then gap and bevel.
-    Herringbone([i32; 2], i32, f32, f32),
+    Herringbone(i32, i32, f32, f32),
     /// Property of the brick, tile or cell that a pattern node has at this point.
     Unit(Id, Part),
     Wave(i32, i32, Id),
@@ -52,15 +53,14 @@ pub enum Op {
     Shape(Shape, f32),
     /// Index into `Program::scatters`.
     Scatter(usize),
-    /// Index into `Program::images`, and the copies of it on a tile.
-    Image(usize, [i32; 2]),
-    Cells([i32; 2], Option<(Id, Id)>),
+    /// Index into `Program::images`.
+    Image(usize),
+    Cells(i32, Option<(Id, Id)>),
     /// One ramp segment: the segments before it, the next stop, x and both positions.
     Ramp(Id, Id, Id, f32, f32),
     // Coordinate nodes hold a wrapped (u, v) for the generators that name them in `uvs`.
     Warp(Id, Id),
-    /// Factors of u and v in the first coordinate, then of v and -u in the second.
-    Rotate([i32; 4]),
+    Rotate(i32, i32),
     At(Id, Id),
 }
 
@@ -80,7 +80,7 @@ impl Op {
             | Op::Dots(..)
             | Op::Shape(..)
             | Op::Scatter(_)
-            | Op::Image(..)
+            | Op::Image(_)
             | Op::Cells(_, None)
             | Op::Rotate(..) => {}
             Op::Wave(_, _, a)
@@ -130,7 +130,7 @@ impl Op {
                 | Op::Dots(..)
                 | Op::Shape(..)
                 | Op::Scatter(_)
-                | Op::Image(..)
+                | Op::Image(_)
                 | Op::Cells(..)
                 | Op::Warp(..)
                 | Op::Rotate(..)
@@ -467,7 +467,7 @@ impl<'a> Parser<'a> {
             }
         }
         let color = match op {
-            Op::Color(_) | Op::Image(..) => true,
+            Op::Color(_) | Op::Image(_) => true,
             Op::Binary(_, a, b)
             | Op::Mix(a, b, _)
             | Op::Ramp(a, b, ..)
@@ -860,7 +860,7 @@ impl<'a> Parser<'a> {
                 metal: 1.0,
             },
             "\"rust\"" => Preset {
-                texture: Op::Fbm([32; 2], 4),
+                texture: Op::Fbm(32, 4),
                 lo: [75, 31, 16],
                 hi: [213, 108, 38],
                 base: 0.42,
@@ -870,7 +870,7 @@ impl<'a> Parser<'a> {
                 metal: 0.0,
             },
             "\"concrete\"" => Preset {
-                texture: Op::Fbm([18; 2], 5),
+                texture: Op::Fbm(18, 5),
                 lo: [88, 84, 78],
                 hi: [201, 193, 179],
                 base: 0.30,
@@ -1109,8 +1109,8 @@ impl<'a> Parser<'a> {
             (_, "id") if units => Part::Id,
             (_, "x") if units => Part::X,
             (_, "y") if units => Part::Y,
-            (Op::Image(..), "gray") => Part::Id,
-            (Op::Cells(..), "distance") | (Op::Scatter(_), "mask") | (Op::Image(..), "alpha") => {
+            (Op::Image(_), "gray") => Part::Id,
+            (Op::Cells(..), "distance") | (Op::Scatter(_), "mask") | (Op::Image(_), "alpha") => {
                 Part::Extra
             }
             _ => {
@@ -1178,7 +1178,7 @@ impl<'a> Parser<'a> {
                 self.images.len() - 1
             }
         };
-        self.push(Op::Image(k, [1; 2]))
+        self.push(Op::Image(k))
     }
     /// The rest of `scatter(`: a stamp, a count and named options.
     fn scatter(&mut self, depth: u8) -> Result<Id> {
@@ -1290,7 +1290,7 @@ impl<'a> Parser<'a> {
                 if (x, y) == (0, 0) {
                     return Err("rotate needs a direction other than 0, 0".into());
                 }
-                let uv = self.push(Op::Rotate([x, y, x, y]))?;
+                let uv = self.push(Op::Rotate(x, y))?;
                 return self.resample(src, uv);
             }
             ("at", &[src, x, y]) => {
@@ -1319,11 +1319,7 @@ impl<'a> Parser<'a> {
                         "scratches expects width 0.001..0.25 and angle -360..360 degrees".into(),
                     );
                 }
-                Op::Scratches(
-                    [self.integer(density, 1, 512)?; 2],
-                    width,
-                    angle.to_radians(),
-                )
+                Op::Scratches(self.integer(density, 1, 512)?, width, angle.to_radians())
             }
             ("erode", &[src, r]) => Op::Filter(self.scalar(src)?, Filter::Erode(self.radius(r)?)),
             ("curvature", &[src, r]) => {
@@ -1344,11 +1340,8 @@ impl<'a> Parser<'a> {
                 Op::Transform(self.scalar(src)?, Transform::Blur(self.radius(r)?))
             }
             ("distance", &[mask]) => Op::Transform(self.scalar(mask)?, Transform::Distance),
-            ("noise", &[s]) => Op::Fbm([self.integer(s, 1, 4096)?; 2], 1),
-            ("fbm", &[s, n]) => Op::Fbm(
-                [self.integer(s, 1, 4096)?; 2],
-                self.integer(n, 1, 10)? as u32,
-            ),
+            ("noise", &[s]) => Op::Fbm(self.integer(s, 1, 4096)?, 1),
+            ("fbm", &[s, n]) => Op::Fbm(self.integer(s, 1, 4096)?, self.integer(n, 1, 10)? as u32),
             ("bricks", &[r, c, m, b]) => {
                 let rows = self.integer(r, 2, 512)?;
                 if rows % 2 != 0 {
@@ -1365,12 +1358,12 @@ impl<'a> Parser<'a> {
             ("hexagons", &[n, ref edges @ ..]) if matches!(edges.len(), 0 | 2) => {
                 let n = self.integer(n, 1, 512)?;
                 let (gap, bevel) = self.edges(edges)?;
-                Op::Hexagons([n; 2], gap, bevel)
+                Op::Hexagons(n, gap, bevel)
             }
             ("herringbone", &[n, ratio, ref edges @ ..]) if matches!(edges.len(), 0 | 2) => {
                 let (n, ratio) = (self.integer(n, 1, 64)?, self.integer(ratio, 2, 16)?);
                 let (gap, bevel) = self.edges(edges)?;
-                Op::Herringbone([n; 2], ratio, gap, bevel)
+                Op::Herringbone(n, ratio, gap, bevel)
             }
             ("wave", &[x, y, p]) => Op::Wave(
                 self.integer(x, -4096, 4096)?,
@@ -1417,9 +1410,9 @@ impl<'a> Parser<'a> {
                 self.shape(Shape::Polygon(self.integer(n, 3, 32)?, radius), b)?
             }
             ("leaf", &[w, b]) => self.shape(Shape::Leaf(self.within("width", w, 1.0)?), b)?,
-            ("voronoi", &[s]) => Op::Cells([self.integer(s, 1, 4096)?; 2], None),
+            ("voronoi", &[s]) => Op::Cells(self.integer(s, 1, 4096)?, None),
             ("voronoi", &[s, x, y]) => Op::Cells(
-                [self.integer(s, 1, 4096)?; 2],
+                self.integer(s, 1, 4096)?,
                 Some((self.scalar(x)?, self.scalar(y)?)),
             ),
             _ => {

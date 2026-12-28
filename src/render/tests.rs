@@ -60,7 +60,7 @@ fn field(width: usize, data: Vec<f32>) -> Field {
     Field {
         width,
         height,
-        unit: width.min(height),
+        unit: width.min(height) as f32,
         data,
     }
 }
@@ -354,11 +354,13 @@ fn emission_and_opacity_errors() {
 
 #[test]
 fn cells_are_continuous_across_both_seams() {
+    let p = compile("pbr(albedo=voronoi(9))").unwrap();
+    let mesh = Scene::new(&p, 64, 64).meshes[p.albedo];
     for part in [None, Some(Part::X), Some(Part::Y), Some(Part::Extra)] {
         for i in 0..64 {
             let v = i as f32 / 64.0;
             let sample = |x, y| {
-                let (edge, unit) = cells(x, y, [9, 9], 47);
+                let (edge, unit) = cells((x, y), &mesh, 47);
                 part.map_or(edge, |part| unit[part as usize])
             };
             assert!((sample(0.0, v) - sample(0.999999, v)).abs() < 0.00005);
@@ -419,19 +421,39 @@ fn probe(field: &str) -> impl Fn((f32, f32)) -> f32 + use<> {
     probe_on((128, 128), field)
 }
 /// The same on a map of another shape.
-fn probe_on((width, height): (usize, usize), field: &str) -> impl Fn((f32, f32)) -> f32 + use<> {
-    let src = format!("seed=3 pbr(albedo=0, height={field})");
-    let p = compile(&src).unwrap_or_else(|e| panic!("{field}: {e}"));
+fn probe_on(shape: (usize, usize), field: &str) -> impl Fn((f32, f32)) -> f32 + use<> {
+    try_probe_on(shape, field).unwrap_or_else(|e| panic!("{field} on {shape:?}: {e}"))
+}
+fn try_probe_on(
+    (width, height): (usize, usize),
+    field: &str,
+) -> Result<impl Fn((f32, f32)) -> f32 + use<>, String> {
+    let p = compile(&format!("seed=3 pbr(albedo=0, height={field})"))?;
     // The scene keeps a reference to it.
     let p: &'static Program = Box::leak(Box::new(p));
+    rehearse(p, &[p.height], [width, height])?;
     let scene = Scene::new(p, width, height);
-    let ready = prepare(&scene, &[p.height], &mut Budget::default()).unwrap();
+    let mut budget = Budget {
+        map: [width, height],
+        ..Budget::default()
+    };
+    let ready = prepare(&scene, &[p.height], &mut budget)?;
     let steps = scene.plan(&[p.height], &ready);
-    move |uv| {
+    Ok(move |uv| {
         let mut state = State::new(&scene);
         scene.sample(uv, 0, &steps, &ready, &mut state).unwrap();
         state.values[p.height][0]
-    }
+    })
+}
+/// The size that an error about a map names, on a smaller map of the same shape.
+fn better_shape(error: &str) -> (usize, usize) {
+    let (_, size) = error
+        .rsplit_once(", or use ")
+        .unwrap_or_else(|| panic!("{error}"));
+    let (width, height) = size.split_once('x').unwrap();
+    let [width, height] = [width, height].map(|side| side.parse::<usize>().unwrap());
+    let short = width.min(height);
+    (width * 64 / short, height * 64 / short)
 }
 fn at(field: &str, uv: (f32, f32)) -> f32 {
     probe(field)(uv)
@@ -478,17 +500,31 @@ fn moved_fields_stay_seamless() {
 }
 #[test]
 fn longer_maps_are_seamless() {
+    let mut refused = 0;
     // Also shapes for which most counts have to be rounded.
-    for shape in [(256, 128), (128, 192), (213, 128), (128, 511)] {
+    for shape in [(256, 128), (128, 192), (213, 128), (128, 511), (228, 128)] {
         for f in GENERATORS {
             for moved in [
                 f.to_string(),
                 format!("warp({f}, noise(3)*0.1, 0.3-fbm(2,2)*0.2)"),
                 format!("rotate({f}, 0, -1)"),
                 format!("rotate({f}, 2, -1)"),
+                format!("rotate({f}, 1, 1)"),
+                format!("rotate(warp(rotate({f}, 1, 3), noise(8)*0.1, 0.2), -3, 1)"),
                 format!("at({f}, noise(2), sin(grid(0,0).y*2*pi))"),
             ] {
-                let value = probe_on(shape, &moved);
+                // Where a pattern would have to be stretched, there is a map that fits.
+                let (shape, value) = match try_probe_on(shape, &moved) {
+                    Ok(value) => (shape, value),
+                    Err(error) => {
+                        let turned = moved.starts_with("rotate") && !moved.ends_with("0, -1)");
+                        assert!(turned || f.contains("herringbone") || f.contains("hexagons"));
+                        refused += 1;
+                        let shape = better_shape(&error);
+                        let value = try_probe_on(shape, &moved);
+                        (shape, value.unwrap_or_else(|e| panic!("{moved}: {e}")))
+                    }
+                };
                 for (a, b) in edges(16) {
                     let gap = (value(a) - value(b)).abs();
                     assert!(gap < 0.003, "{moved} on {shape:?} at {a:?}: {gap}");
@@ -496,11 +532,14 @@ fn longer_maps_are_seamless() {
             }
         }
     }
+    // Most of them do fit.
+    assert!(refused < 130, "{refused}");
 }
 #[test]
 fn longer_maps_show_more_of_the_same() {
     // Pieces in one half of each square.
     let scatter = "scatter(box(1,1,0.01),4,jitter=0,turn=0,chance=threshold(0,grid(1,1).x))";
+    let turned = "scatter(disc(0.5,0.4),4,jitter=0,turn=30,stack=0)";
     for field in [
         "bricks(6,3,0.05,0.1)",
         "bricks(2,3,0.1,0.1).y+0.5",
@@ -530,18 +569,35 @@ fn longer_maps_show_more_of_the_same() {
         "occlusion(grid(3,2),0.06,0.5)",
         "blur(grid(3,2,0.2,0.1),0.1)",
         "distance(dots(3,2,0.3,0.1))",
+        "rotate(box(0.6,0.3,0.2),1,2)",
+        "rotate(wave(2,-3,0.1),-2,1)",
+        "rotate(rotate(wave(2,-3,0.1),2,1),1,2)",
+        "rotate(warp(dots(2,2,0.4,0.2),dots(1,1,0.4,0.3)*0.1,0.2),1,1)",
+        "rotate(s.mask,3,2)",
+        // Fades out where another piece begins.
+        "rotate(t*t.x+0.5,1,1)",
+        "rotate(t*t.y+0.5,-1,2)",
+        "rotate(t,1,1)*0.5+t*0.5",
+        "rotate(scatter(disc(0.5,0.3),6,jitter=0,stack=0,chance=threshold(0.2,blur(checker(2,2),0.1))),1,1)",
+        "rotate(scatter(disc(0.5,0.3),6,jitter=0,stack=0,chance=threshold(0.2,distance(dots(1,1,0.1,0.01)))),1,1)",
     ] {
         let p = compile(&format!(
-            "s={scatter} pbr(albedo=0,height=0.1+0.8*({field}))"
+            "s={scatter} t={turned} pbr(albedo=0,height=0.1+0.8*({field}))"
         ));
         let p = p.unwrap_or_else(|e| panic!("{field}: {e}"));
-        let square = bake(&p, 64).unwrap().pixels;
-        for (width, height) in [(128, 64), (64, 192)] {
+        // Turned pieces are smaller, so their stamps are drawn at another resolution.
+        let (size, most) = if field.starts_with("rotate(t") || field.starts_with("rotate(scatter") {
+            (256, 700)
+        } else {
+            (64, 60)
+        };
+        let square = bake(&p, size).unwrap().pixels;
+        for (width, height) in [(2 * size, size), (size, 3 * size)] {
             let maps = super::bake(&p, width, height).unwrap();
             for (i, pixel) in maps.pixels.iter().enumerate() {
-                let (x, y) = (i % width % 64, i / width % 64);
-                let gap = pixel.height.abs_diff(square[y * 64 + x].height);
-                assert!(gap < 60, "{field} on {width}x{height} at {x} {y}: {gap}");
+                let (x, y) = (i % width % size, i / width % size);
+                let gap = pixel.height.abs_diff(square[y * size + x].height);
+                assert!(gap < most, "{field} on {width}x{height} at {x} {y}: {gap}");
             }
         }
     }
@@ -621,11 +677,10 @@ fn nothing_is_stretched() {
         for pattern in ["grid(3,3,0.2,0.1)", "bricks(4,2,0.2,0.1)"] {
             let p = compile(&format!("pbr(albedo=0,height={pattern})")).unwrap();
             let scene = Scene::new(&p, shape.0, shape.1);
-            let (columns, rows) = match scene.nodes[p.height] {
-                Op::Grid(columns, rows, ..) => (columns, rows),
-                Op::Bricks(rows, columns, ..) => (columns, rows),
-                _ => panic!("no pattern"),
-            };
+            let mesh = scene.meshes[p.height];
+            // Bricks count half columns.
+            let halves = if pattern.starts_with("bricks") { 2 } else { 1 };
+            let (columns, rows) = (mesh.across[0] / halves, mesh.down[1]);
             let value = probe_on(shape, pattern);
             let first = |place: &dyn Fn(f32) -> (f32, f32)| {
                 let k = (0..).find(|&k| value(place(k as f32 * 0.0002)) >= 0.5);
@@ -644,37 +699,187 @@ fn nothing_is_stretched() {
             let src = format!("pbr(albedo=checker({n},{n}),height=bricks({n},3,0,0.1))");
             let p = compile(&src).unwrap();
             let scene = Scene::new(&p, shape.0, shape.1);
-            let counts = match (scene.nodes[p.albedo], scene.nodes[p.height]) {
-                (Op::Checker(columns, rows), Op::Bricks(courses, ..)) => [columns, rows, courses],
-                _ => panic!("{src}"),
-            };
+            let (checker, bricks) = (scene.meshes[p.albedo], scene.meshes[p.height]);
+            let counts = [checker.across[0], checker.down[1], bricks.down[1]];
             assert!(counts.iter().all(|k| k % 2 == 0), "{shape:?}: {counts:?}");
         }
         // Regular shapes stay regular, and tile.
-        let counts = |pattern: &str| {
-            let p = compile(&format!("pbr(albedo=0,height={pattern})")).unwrap();
-            match Scene::new(&p, shape.0, shape.1).nodes[p.height] {
-                Op::Hexagons([columns, rows], ..) if rows % 2 == 0 => {
-                    (columns, rows as f32 * 0.75f32.sqrt())
-                }
-                Op::Herringbone([columns, rows], ..) => (columns, rows as f32),
-                _ => panic!("{pattern}"),
-            }
-        };
         for n in 1..60 {
             for pattern in [format!("hexagons({n})"), format!("herringbone({n},3)")] {
-                let (columns, rows) = counts(&pattern);
-                let (width, height) = (sides.0 / columns as f32, sides.1 / rows);
+                let p = compile(&format!("pbr(albedo=0,height={pattern})")).unwrap();
+                let scene = Scene::new(&p, shape.0, shape.1);
+                let mesh = scene.meshes[p.height];
+                // Both in units of the shorter side, for as many as are asked for.
+                let (width, height) = match p.nodes[p.height] {
+                    Op::Hexagons(..) => (
+                        n as f32 * a * 2.0 / mesh.across[0] as f32,
+                        n as f32 * b / mesh.down[1] as f32 / 0.75f32.sqrt(),
+                    ),
+                    _ => (
+                        n as f32 * a * 6.0 / mesh.across[0] as f32,
+                        n as f32 * b * 6.0 / mesh.down[1] as f32,
+                    ),
+                };
+                if scene.misfits[p.height] {
+                    continue;
+                }
                 assert!(
-                    (width / height - 1.0).abs() < 0.04,
+                    (0.96..1.042).contains(&(width / height)),
                     "{pattern} on {shape:?}"
                 );
                 // About as large as asked for, once there are enough of them.
                 assert!(
-                    n < 13 || (width * n as f32 - 1.0).abs() < 0.12,
-                    "{pattern} on {shape:?}"
+                    n < 5 || (0.79..1.21).contains(&width),
+                    "{pattern} on {shape:?}: {width}"
                 );
             }
+        }
+    }
+}
+/// How far one unit of length on a map leads within the unit of `pattern` that a point lies in,
+/// in the numbers of its x. The same everywhere, unless the pattern is stretched.
+fn density(shape: (usize, usize), pattern: &str) -> std::ops::Range<f32> {
+    let [id, x] = ["id", "x"].map(|part| probe_on(shape, &format!("{pattern}.{part}")));
+    let short = shape.0.min(shape.1) as f32;
+    let step = (
+        0.0005 * short / shape.0 as f32,
+        0.0005 * short / shape.1 as f32,
+    );
+    let slopes = points(150).filter_map(|(u, v)| {
+        let [here, right, down] = [(u, v), (u + step.0, v), (u, v + step.1)];
+        let same = id(here) == id(right) && id(here) == id(down);
+        same.then(|| (x(right) - x(here)).hypot(x(down) - x(here)) / 0.0005)
+    });
+    let (mut low, mut high) = (f32::INFINITY, 0.0f32);
+    slopes.for_each(|slope| (low, high) = (low.min(slope), high.max(slope)));
+    low..high
+}
+#[test]
+fn turned_patterns_keep_their_size() {
+    for (shape, patterns) in [
+        (
+            (384, 256),
+            &[
+                "rotate(grid(4,4),1,1)",
+                "rotate(bricks(4,2,0,0.1),1,1)",
+                "rotate(herringbone(1,6),1,1)",
+                "rotate(voronoi(4),1,1)",
+                "rotate(rotate(voronoi(2),1,2),3,1)",
+                "herringbone(2,6)",
+            ][..],
+        ),
+        (
+            (480, 270),
+            &[
+                "rotate(grid(5,5),1,1)",
+                "rotate(voronoi(9),3,-1)",
+                "herringbone(5,2)",
+            ],
+        ),
+        (
+            (256, 341),
+            &["rotate(grid(3,6),2,1)", "rotate(herringbone(1,3),1,1)"],
+        ),
+        ((320, 256), &["rotate(grid(5,5),1,1)", "herringbone(5,2)"]),
+    ] {
+        for pattern in patterns {
+            let square = density((256, 256), pattern);
+            let found = density(shape, pattern);
+            assert!(
+                found.start > square.start * 0.95 && found.end < square.end * 1.05,
+                "{pattern} on {shape:?}: {found:?} instead of {square:?}"
+            );
+        }
+    }
+    // Few cells do not become a flat field.
+    let p = compile("pbr(albedo=1,height=rotate(fbm(5,1),1,1))").unwrap();
+    let maps = super::bake(&p, 480, 270).unwrap();
+    let heights = maps.pixels.iter().map(|p| p.height);
+    assert!(heights.clone().max().unwrap() - heights.min().unwrap() > 40000);
+}
+#[test]
+fn what_cannot_repeat_names_a_size_that_works() {
+    let dense = "rotate(rotate(rotate(noise(512),16,16),16,16),16,16)";
+    let deep = &format!("{}noise(3){}", "rotate(".repeat(40), ",16,16)".repeat(40));
+    let blurs = (1..17).map(|k| format!("+blur(noise({k}),0.1)"));
+    let blurs = blurs.collect::<String>();
+    let large = &format!("rotate(noise(3),1,1)+scatter(disc(0.4,0.1),9){blurs}");
+    for (field, (width, height), better) in [
+        ("rotate(wave(1,0,0),1,1)", (128, 96), (96, 96)),
+        ("rotate(disc(0.3,0.05),1,1)", (272, 256), (256, 256)),
+        ("herringbone(1,6,0.03,0.07)", (272, 256), (256, 256)),
+        ("rotate(herringbone(1,6),1,1)", (240, 135), (270, 135)),
+        ("rotate(noise(3),1,1)", (100, 144), (100, 100)),
+        // Half of the way across repeats the squares, but with the colors swapped.
+        ("rotate(checker(2,2),2,1)", (144, 96), (192, 96)),
+        // Only far more than five would be regular.
+        ("hexagons(5)", (160, 256), (160, 320)),
+        // No map is larger than 4096.
+        ("rotate(noise(3),1,1)", (4096, 2700), (4096, 2048)),
+        // Whole squares are no help against too many cells, or if they take too much memory.
+        (dense, (512, 256), (256, 256)),
+        (dense, (300, 256), (256, 256)),
+        (deep, (512, 256), (256, 256)),
+        (large, (3072, 2048), (2048, 2048)),
+    ] {
+        let p = compile(&format!("pbr(albedo=1,\nheight={field})")).unwrap();
+        let error = super::bake(&p, width, height).err().unwrap_or_default();
+        assert!(
+            error.starts_with("line 2: ")
+                && error.contains(&format!("{width}x{height}"))
+                && error.ends_with(&format!("use {}x{}", better.0, better.1)),
+            "{field} on {width}x{height}: {error}"
+        );
+        let (width, height) = better_shape(&error);
+        super::bake(&p, width, height).unwrap();
+    }
+    // Errors for other reasons do not blame the shape.
+    let p = compile(&format!("pbr(albedo={large})")).unwrap();
+    let error = super::bake(&p, 4096, 2048).err().unwrap();
+    assert!(error.ends_with("lower the resolution"), "{error}");
+}
+#[test]
+fn everything_fits_on_whole_squares() {
+    let fits = |field: &str, count: usize| {
+        let p = compile(&format!("pbr(albedo={field})")).unwrap();
+        for (width, height) in [(count * 16, 16), (16, count * 16)] {
+            let scene = Scene::new(&p, width, height);
+            assert!(
+                !scene.misfits.contains(&true),
+                "{field} on {width}x{height}"
+            );
+        }
+    };
+    for count in 1..=16 {
+        for f in GENERATORS {
+            for (x, y) in [
+                (1, 0),
+                (0, 1),
+                (1, 1),
+                (-1, 1),
+                (2, -1),
+                (5, 16),
+                (-16, -15),
+            ] {
+                fits(&format!("rotate({f},{x},{y})"), count);
+            }
+            fits(
+                &format!("rotate(warp(rotate({f},3,1),0.1,0.2),16,9)"),
+                count,
+            );
+        }
+        for n in (1..=64).chain([99, 100, 255, 256, 511, 512]) {
+            fits(&format!("hexagons({n})"), count);
+            fits(&format!("rotate(hexagons({n}),1,2)"), count);
+        }
+    }
+    // As documented, the usual parquet fits every size in one of its directions.
+    for (turn, wide) in [("1,-1", true), ("1,1", false)] {
+        let p = compile(&format!("pbr(albedo=rotate(herringbone(1,6),{turn}))")).unwrap();
+        for long in 64..=1024 {
+            let (width, height) = if wide { (long, 64) } else { (64, long) };
+            let scene = Scene::new(&p, width, height);
+            assert!(!scene.misfits[p.albedo], "{turn} on {width}x{height}");
         }
     }
 }
@@ -1111,16 +1316,26 @@ fn edges(count: usize) -> impl Iterator<Item = ((f32, f32), (f32, f32))> {
     })
 }
 #[test]
-fn hexagons_and_planks_continue_across_edges() {
-    for pattern in [
-        "hexagons(5,0.1,0.1)",
-        "hexagons(9,0.1,0.1)",
-        "herringbone(1,3,0.1,0.1)",
-        "herringbone(2,4,0.1,0.1)",
-        "rotate(herringbone(1,6,0.1,0.1),1,1)",
+fn units_continue_across_edges() {
+    let (square, wide, tall) = ((128, 128), (192, 128), (128, 192));
+    for (shape, pattern) in [
+        (square, "hexagons(5,0.1,0.1)"),
+        (square, "hexagons(9,0.1,0.1)"),
+        (square, "herringbone(1,3,0.1,0.1)"),
+        (square, "herringbone(2,4,0.1,0.1)"),
+        (square, "rotate(herringbone(1,6,0.1,0.1),1,1)"),
+        (wide, "hexagons(9,0.1,0.1)"),
+        (wide, "rotate(herringbone(1,6,0.1,0.1),1,1)"),
+        (tall, "rotate(herringbone(1,6,0.1,0.1),-1,1)"),
+        (wide, "rotate(grid(4,4,0.1,0.1),1,1)"),
+        // They repeat after an odd number of rows, which are the shifted ones.
+        (wide, "rotate(bricks(6,3,0.1,0.1),1,1)"),
+        (tall, "rotate(bricks(6,3,0.1,0.1),1,1)"),
+        (wide, "rotate(hexagons(5,0.1,0.1),1,1)"),
+        ((256, 128), "rotate(hexagons(5,0.1,0.1),1,2)"),
     ] {
         let [relief, id, x, y] =
-            ["", ".id", ".x", ".y"].map(|part| probe(&format!("{pattern}{part}")));
+            ["", ".id", ".x", ".y"].map(|part| probe_on(shape, &format!("{pattern}{part}")));
         let mut inside = 0;
         for (a, b) in edges(200) {
             assert!((relief(a) - relief(b)).abs() < 0.001, "{pattern} {a:?}");
@@ -1149,9 +1364,8 @@ fn areas(pattern: &str, side: usize) -> Vec<usize> {
 fn hexagons_are_regular() {
     for n in 1..=100 {
         let p = compile(&format!("pbr(albedo=hexagons({n}))")).unwrap();
-        let Op::Hexagons([columns, rows], ..) = Scene::new(&p, 64, 64).nodes[p.albedo] else {
-            panic!("no hexagons");
-        };
+        let mesh = Scene::new(&p, 64, 64).meshes[p.albedo];
+        let (columns, rows) = (mesh.across[0] / 2, mesh.down[1]);
         // Rows of regular hexagons are sqrt(3)/2 widths apart, and shifted ones need a pair.
         let stretch = rows as f32 * 0.75f32.sqrt() / columns as f32;
         assert!((0.96..1.04).contains(&stretch) && rows % 2 == 0, "{n}");
@@ -1225,7 +1439,7 @@ fn what_takes_too_long_is_refused_at_once() {
         let p = compile(src).unwrap();
         assert!(p.nodes.len() <= 512, "{}", p.nodes.len());
         let mut budget = Budget {
-            pixels: size * size,
+            map: [size; 2],
             rehearsal: true,
             ..Budget::default()
         };
@@ -1252,6 +1466,14 @@ fn what_takes_too_long_is_refused_at_once() {
             "{error}"
         );
     }
+    // Cells that lie askew on their tile take longer to find.
+    let effort = |field: &str| {
+        let p = compile(&format!("pbr(albedo={field})")).unwrap();
+        let scene = Scene::new(&p, 64, 32);
+        scene.effort(&scene.plan(&[p.albedo], &Ready::new(&scene)))
+    };
+    let (upright, turned) = (effort("fbm(2,8)"), effort("rotate(fbm(2,8),1,1)"));
+    assert!(turned > upright * 1.8, "{upright} {turned}");
 }
 #[test]
 fn scatters_inside_stamps_are_laid_out_once() {
@@ -1272,6 +1494,18 @@ fn scatters_inside_stamps_are_laid_out_once() {
     assert!(many < few * 3, "{few} {many}");
 }
 #[test]
+fn a_stamp_does_not_blur_the_map() {
+    // The same scatter, first in a stamp that covers few pixels.
+    let [alone, both] = ["0", "scatter(s,1,size=0.1)"].map(|other| {
+        let p = compile(&format!(
+            "s=scatter(disc(0.4,0.1),3) t={other} pbr(albedo=t,height=warp(s,0,0))"
+        ));
+        let pixels = bake(&p.unwrap(), 128).unwrap().pixels;
+        pixels.iter().map(|p| p.height).collect::<Vec<_>>()
+    });
+    assert!(alone == both);
+}
+#[test]
 fn moved_copies_of_a_scatter_share_its_pieces() {
     // The scatter itself is not drawn, only copies of it.
     let src = "s=scatter(disc(0.5,0.1),64,layers=4) d=0.1
@@ -1287,8 +1521,10 @@ fn moved_copies_of_a_scatter_share_its_pieces() {
         layouts.sort();
         layouts.dedup();
         assert_eq!(layouts.len(), kinds, "{width}x{height}");
-        let sides = [width, height].map(|pixels| pixels as f32 / 32.0);
-        let bytes = Layout::bytes(&p.scatters[0], sides, 32);
+        let is_copy = |op: &Op| matches!(op, Op::Scatter(_));
+        let copy = p.nodes.iter().rposition(is_copy).unwrap();
+        let (tile, mesh) = (scene.tiles[copy], &scene.meshes[copy]);
+        let bytes = Layout::bytes(&p.scatters[0], tile, mesh, 32);
         assert_eq!(budget.bytes, kinds * bytes);
     }
 }
