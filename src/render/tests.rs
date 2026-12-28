@@ -1,5 +1,5 @@
 use super::*;
-use crate::lang::{Alpha, Part, compile};
+use crate::lang::{Alpha, Part, Transform, compile};
 #[test]
 fn recipe_periodicity() {
     for src in [
@@ -63,6 +63,98 @@ fn relief_wraps_and_shades_valleys_not_peaks() {
     assert!(value(0, Filter::Occlusion(r, 0.1)) < 0.5);
     assert_eq!(value(0, Filter::Occlusion(r, 0.0)), 1.0);
 }
+/// A field that is 1 at the given pixels and 0 elsewhere.
+fn dots(size: usize, set: &[(usize, usize)]) -> Field {
+    let mut data = vec![0.0; size * size];
+    set.iter().for_each(|(x, y)| data[y * size + x] = 1.0);
+    Field { size, data }
+}
+#[test]
+fn blur_spreads_evenly_and_wraps() {
+    for size in [32, 45] {
+        // A light in the corner reaches the same way over all edges.
+        let blurred = dots(size, &[(0, 0)]).transform(Transform::Blur(0.25)).data;
+        let at = |x: usize, y: usize| blurred[y % size * size + x % size];
+        assert!((blurred.iter().sum::<f32>() - 1.0).abs() < 0.0001);
+        let radius = size as f32 * 0.25;
+        for k in 1..size / 2 {
+            let value = at(k, 0);
+            for other in [at(size - k, 0), at(0, k), at(0, size - k)] {
+                assert!((value - other).abs() < 1e-6, "{k}");
+            }
+            // It fades out and ends at the radius.
+            assert!(value <= at(k - 1, 0) && (value > 0.0 || k as f32 > radius - 1.0));
+            assert!(value == 0.0 || (k as f32) < radius + 2.0, "{k}: {value}");
+        }
+    }
+    // What is below one pixel changes little, a flat field nothing.
+    let small = dots(32, &[(5, 5)]).transform(Transform::Blur(0.001)).data;
+    assert!(small[5 * 32 + 5] > 0.85);
+    let flat = Field {
+        size: 32,
+        data: vec![0.3; 32 * 32],
+    };
+    let flat = flat.transform(Transform::Blur(0.2)).data;
+    assert!(flat.iter().all(|&x| x == 0.3));
+}
+#[test]
+fn distance_is_exact_and_wraps() {
+    // Single pixels far apart, compared with a search through all of them.
+    let set = [(1, 1), (30, 4), (15, 20), (4, 29), (22, 13)];
+    for size in [32, 45] {
+        let found = dots(size, &set).transform(Transform::Distance).data;
+        for (i, &found) in found.iter().enumerate() {
+            let (x, y) = (i % size, i / size);
+            let axis = |a: usize, b: usize| a.abs_diff(b).min(size - a.abs_diff(b)) as f32;
+            // The outline crosses rows and columns half a pixel beside a single set one.
+            let less = |d: f32| (d - 0.5).max(0.0);
+            let expected = set
+                .iter()
+                .map(|p| (axis(x, p.0), axis(y, p.1)))
+                .map(|(a, b)| less(a).hypot(b).min(a.hypot(less(b))))
+                .fold(f32::INFINITY, f32::min);
+            assert!((found * size as f32 - expected).abs() < 0.0001, "{x} {y}");
+        }
+    }
+    let empty = dots(16, &[]).transform(Transform::Distance).data;
+    assert!(empty.iter().all(|&d| d == 1.0));
+    // Smooth fields place the outline between the pixels.
+    let field = |src: &str| {
+        let p = compile(&format!("pbr(albedo=0,height={src})")).unwrap();
+        let ready = prepare(&p, 128, &[p.height], &mut Budget::default()).unwrap();
+        raster(&p, 128, &ready, &[p.height], |values| values[p.height][0]).unwrap()
+    };
+    let around = field("distance(disc(0.21,0.02))");
+    let within = field("distance(1-disc(0.21,0.02))");
+    for i in 0..128 * 128 {
+        let place = |k: usize| (k as f32 + 0.5) / 128.0 - 0.5;
+        let r = place(i % 128).hypot(place(i / 128));
+        assert!((around[i] - (r - 0.2).max(0.0)).abs() < 0.3 / 128.0, "{i}");
+        assert!((within[i] - (0.2 - r).max(0.0)).abs() < 0.3 / 128.0, "{i}");
+    }
+}
+#[test]
+fn transforms_work_with_other_nodes() {
+    let bake = |src: &str| {
+        let p = compile(src).unwrap_or_else(|e| panic!("{e}: {src}"));
+        bake(&p, 32).unwrap().pixels
+    };
+    // The pattern keeps its fields, and results can be filtered and transformed again.
+    let plain = bake("h=hexagons(5) pbr(albedo=h.id,height=h)");
+    for height in [
+        "blur(h,0.1)",
+        "erode(blur(h,0.1),0.05)",
+        "blur(erode(h,0.05),0.1)+h*0.1",
+        "distance(blur(1-h,0.1))+distance(h)",
+    ] {
+        let other = bake(&format!("h=hexagons(5) pbr(albedo=h.id,height={height})"));
+        assert!(other.iter().zip(&plain).all(|(a, b)| a.albedo == b.albedo));
+        assert!(other.iter().zip(&plain).any(|(a, b)| a.height != b.height));
+    }
+    let glowing = "s=scatter(1-smoothstep(0,0.2,distance(disc(0.2,0.1))),2,stack=0) pbr(albedo=s)";
+    let soft = bake(glowing);
+    assert!(soft.iter().any(|p| p.albedo[0] == 255) && soft.iter().any(|p| p.albedo[0] == 0));
+}
 #[test]
 fn guide_controls_slope_blur() {
     let mut input = Field {
@@ -114,6 +206,11 @@ fn filter_errors_and_resource_limits() {
     for src in [
         "pbr(albedo=erode(1,0))",
         "pbr(albedo=curvature(1,0.3))",
+        "pbr(albedo=blur(1,0))",
+        "pbr(albedo=blur(1,noise(3)))",
+        "pbr(albedo=distance(\"#ffffff\"))",
+        "pbr(albedo=distance(1,0.1))",
+        "pbr(albedo=at(blur(noise(3),0.1),0,0))",
         "pbr(albedo=1,ao=occlusion(0,0.1,2))",
         "pbr(albedo=1,ao=\"#ffffff\")",
         "pbr(albedo=1,ao=0,ao=1)",
@@ -124,9 +221,23 @@ fn filter_errors_and_resource_limits() {
     ] {
         assert!(compile(src).is_err(), "{src}");
     }
+    for (call, last) in [
+        ("erode(", ",0.01)"),
+        ("blur(", ",0.01)"),
+        ("distance(", ")"),
+    ] {
+        let chain = |count| {
+            let nested = (0..count).fold("1".to_string(), |h, _| format!("{call}{h}{last}"));
+            compile(&format!("a=1\npbr(albedo={nested})")).unwrap()
+        };
+        assert!(bake(&chain(16), 16).is_ok());
+        let error = bake(&chain(17), 16).err().unwrap();
+        assert!(
+            error.starts_with("line 2: ") && error.contains("16 fields"),
+            "{error}"
+        );
+    }
     let deep = (0..17).fold("1".to_string(), |h, _| format!("erode({h},0.01)"));
-    let p = compile(&format!("pbr(albedo={deep})")).unwrap();
-    assert!(bake(&p, 16).is_err());
     let p = compile(&format!("unused={deep} pbr(albedo=1)")).unwrap();
     assert!(bake(&p, 16).is_ok());
 }

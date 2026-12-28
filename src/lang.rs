@@ -15,6 +15,7 @@ pub enum Op {
     Directional(i32, i32),
     Scratches(i32, f32, f32),
     Filter(Id, Filter),
+    Transform(Id, Transform),
     Bricks(i32, i32, f32, f32),
     Grid(i32, i32, f32, f32),
     /// Columns and rows, then gap and bevel.
@@ -72,6 +73,7 @@ impl Op {
             | Op::Clamp(a)
             | Op::Abs(a)
             | Op::Map(_, a)
+            | Op::Transform(a, _)
             | Op::Unit(a, _) => f(a),
             Op::Filter(a, filter) => {
                 f(a);
@@ -126,6 +128,14 @@ pub enum Filter {
     Curvature(f32),
     Occlusion(f32, f32),
     SlopeBlur(Id, f32),
+}
+
+/// Filters that are computed for the whole field at once.
+#[derive(Clone, Copy)]
+pub enum Transform {
+    Blur(f32),
+    /// To the nearest point where the field is at least 0.5.
+    Distance,
 }
 
 /// Index into the four numbers that patterns keep about a unit.
@@ -455,7 +465,7 @@ impl<'a> Parser<'a> {
         let mut moved: Vec<Id> = (0..=src).collect();
         for i in (0..=src).filter(|&i| used[i]) {
             let mut op = self.nodes[i];
-            if let Op::Filter(..) = op {
+            if let Op::Filter(..) | Op::Transform(..) = op {
                 return Err("filter results cannot be moved; warp or rotate their input".into());
             }
             let mut changed = op.reads_uv();
@@ -1078,6 +1088,10 @@ impl<'a> Parser<'a> {
                 self.scalar(src)?,
                 Filter::SlopeBlur(self.scalar(guide)?, self.radius(r)?),
             ),
+            ("blur", &[src, r]) => {
+                Op::Transform(self.scalar(src)?, Transform::Blur(self.radius(r)?))
+            }
+            ("distance", &[mask]) => Op::Transform(self.scalar(mask)?, Transform::Distance),
             ("noise", &[s]) => Op::Fbm(self.integer(s, 1, 4096)?, 1),
             ("fbm", &[s, n]) => Op::Fbm(self.integer(s, 1, 4096)?, self.integer(n, 1, 10)? as u32),
             ("bricks", &[r, c, m, b]) => {

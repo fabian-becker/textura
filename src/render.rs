@@ -31,8 +31,8 @@ impl State {
     }
 }
 
-/// What the pixels look up instead of computing it: rasterized filter inputs by node, and
-/// the pieces of each scatter call. Filled in graph order.
+/// What the pixels look up instead of computing it: rasterized filter inputs and transformed
+/// fields by node, and the pieces of each scatter call. Filled in graph order.
 struct Ready {
     fields: Vec<Option<Field>>,
     layouts: Vec<Option<Layout>>,
@@ -127,6 +127,7 @@ impl Program {
                         .unwrap()
                         .filter(index, filter, fields); 3]
                 }
+                Op::Transform(..) => unreachable!("prepared as a raster"),
                 Op::Fbm(scale, count) => {
                     let (mut value, mut sum, mut weight) = (0.0, 0.0, 1.0);
                     for octave in 0..count {
@@ -295,7 +296,7 @@ fn raster<T: Default + Clone + Send>(
     Ok(pixels)
 }
 
-/// Distinct neighborhood fields a program may filter, and the memory that these and all
+/// Fields kept for the filters of a program, and the memory that these and all
 /// scattered pieces may occupy at the requested resolution. Nothing is ever returned to the
 /// budget, so it also bounds the work for stamps that contain other scatters.
 const MAX_FILTER_INPUTS: usize = 16;
@@ -312,7 +313,7 @@ impl Budget {
         self.bytes += bytes;
         if self.inputs > MAX_FILTER_INPUTS || self.bytes > MAX_RASTER_BYTES {
             return Err(format!(
-                "line {line}: filter inputs and scattered pieces exceed {MAX_FILTER_INPUTS} fields or {} MiB; use fewer of them or lower the resolution",
+                "line {line}: filters and scattered pieces exceed {MAX_FILTER_INPUTS} fields or {} MiB; use fewer of them or lower the resolution",
                 MAX_RASTER_BYTES / (1024 * 1024)
             ));
         }
@@ -320,8 +321,8 @@ impl Budget {
     }
 }
 
-/// Rasterize each unique neighborhood input and lay out each scatter once, in graph order,
-/// so that filters and scatters can be chained. Ordinary graphs need neither.
+/// Rasterize each unique filter input and lay out each scatter once, in graph order, so that
+/// filters and scatters can be chained. Ordinary graphs need neither.
 fn prepare(
     program: &Program,
     size: usize,
@@ -331,16 +332,19 @@ fn prepare(
     let mut ready = Ready::new(program);
     let steps = program.plan(roots, &ready);
     // Refuse what is too large before spending time on the first raster.
-    let mut inputs = std::collections::BTreeMap::new();
+    let mut kept = std::collections::BTreeMap::new();
     let mut calls = std::collections::BTreeSet::new();
     for step in &steps {
         let line = program.lines[step.node];
         match program.nodes[step.node] {
             Op::Filter(src, filter) => {
-                inputs.entry(src).or_insert(line);
+                kept.entry(src).or_insert(line);
                 if let Filter::SlopeBlur(guide, _) = filter {
-                    inputs.entry(guide).or_insert(line);
+                    kept.entry(guide).or_insert(line);
                 }
+            }
+            Op::Transform(..) => {
+                kept.entry(step.node).or_insert(line);
             }
             Op::Scatter(k) if calls.insert(k) => {
                 budget.spend(line, 0, Layout::bytes(&program.scatters[k], size))?;
@@ -348,7 +352,7 @@ fn prepare(
             _ => {}
         }
     }
-    for line in inputs.values() {
+    for line in kept.values() {
         budget.spend(*line, 1, size * size * size_of::<f32>())?;
     }
     for Step { node, .. } in steps {
@@ -358,9 +362,15 @@ fn prepare(
             ready.layouts[k] = Some(lay_out(program, k, size, &ready, budget)?);
         }
         // A raster may read those of lower nodes, so take them in order as well.
-        if inputs.contains_key(&node) {
-            let data = raster(program, size, &ready, &[node], |values| values[node][0])?;
-            ready.fields[node] = Some(Field { size, data });
+        if kept.contains_key(&node) {
+            let field = |node: usize| {
+                let data = raster(program, size, &ready, &[node], |values| values[node][0])?;
+                Ok::<_, String>(Field { size, data })
+            };
+            ready.fields[node] = Some(match program.nodes[node] {
+                Op::Transform(source, how) => field(source)?.transform(how),
+                _ => field(node)?,
+            });
         }
     }
     Ok(ready)

@@ -97,12 +97,13 @@ at export.
   any scalar or color expression, keep it tileable and keep .id and .distance usable.
   They copy the generators they move (counted as nodes) and reject filter results: move
   the filter's input instead.
-- Wrapped scalar filters: erode(h,r) shrinks peaks; slope_blur(h,guide,r)
+- Wrapped scalar filters: blur(h,r) softens; erode(h,r) shrinks peaks; slope_blur(h,guide,r)
   smears uphill; curvature(h,r) is 0.5 on flats, higher on ridges;
   occlusion(h,r,depth) estimates visibility with depth 0..1. Constant radius
-  0 < r <= 0.25 in tile widths. Neighborhoods wrap on both axes; a radius below
-  one pixel loses detail. At most 16 input fields or 512 MiB cached (a 4096²
-  field takes 64 MiB).
+  0 < r <= 0.25 in tile widths; below one pixel it loses detail.
+  distance(mask) is the distance in tile widths to where mask reaches 0.5: 0 inside, 1 if it
+  never does. glow = 1 - smoothstep(0, 0.03, distance(1 - tiles)) is a halo around the gaps.
+  At most 16 filtered fields or 512 MiB (a 4096² field takes 64 MiB).
 - bricks(evenRows, columns, gap, bevel): relief of staggered bricks.
   grid(columns, rows, gap, bevel): aligned tiles.
   hexagons(n, gap, bevel): about n across, corner up. n is rounded to a count that tiles and
