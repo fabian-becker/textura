@@ -50,3 +50,22 @@ fn reproducible_stdin_exports_and_overwrite_guard() {
             .contains("seed = 7")
     );
 }
+
+#[test]
+fn errors_come_before_the_whole_source_is_read() {
+    let tmp = Scratch::new("unread");
+    // More than a pipe holds: writing this ends only when the CLI does.
+    let long = "// long\n".repeat(100_000);
+    for (args, message) in [
+        (&["--target", "unknown"][..], "expected --target"),
+        (&[], "source exceeds 65536 bytes"),
+    ] {
+        let run = eval(tmp.path(), &long, "out", args);
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            !run.status.success() && error.contains(message),
+            "{args:?}: {error}"
+        );
+        assert!(!tmp.path().join("out").exists());
+    }
+}

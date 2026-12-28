@@ -9,7 +9,7 @@ use patterns::{
     shape, smooth,
 };
 use scatter::{Layout, Sprite};
-use std::{f32::consts::TAU, thread};
+use std::{collections::HashMap, f32::consts::TAU, sync::Arc, thread};
 
 /// A node to evaluate for each pixel, or to look up in its raster.
 #[derive(Clone, Copy)]
@@ -35,13 +35,13 @@ impl State {
 /// fields by node, and the pieces of each scatter call. Filled in graph order.
 struct Ready {
     fields: Vec<Option<Field>>,
-    layouts: Vec<Option<Layout>>,
+    layouts: Vec<Option<Arc<Layout>>>,
 }
 impl Ready {
     fn new(program: &Program) -> Self {
         Self {
             fields: program.nodes.iter().map(|_| None).collect(),
-            layouts: program.scatters.iter().map(|_| None).collect(),
+            layouts: vec![None; program.scatters.len()],
         }
     }
 }
@@ -88,6 +88,23 @@ impl Program {
         }
         steps.reverse();
         steps
+    }
+    /// Rough time that these steps take at one pixel. The unit is the slowest filter, about half
+    /// a microsecond.
+    fn effort(&self, steps: &[Step]) -> f64 {
+        let effort = |step: &Step| match self.nodes[step.node] {
+            _ if step.cached => 0.0,
+            Op::Number(_) | Op::Color(_) => 0.0,
+            Op::Filter(..) => 1.0,
+            Op::Cells(..) => 0.5,
+            Op::Fbm(_, octaves) => 0.05 * octaves as f64,
+            Op::Scatter(k) => {
+                let scatter = &self.scatters[k];
+                0.1 + 0.02 * scatter.layers as f64 + 0.2 * scatter.cover() as f64
+            }
+            _ => 0.1,
+        };
+        0.1 + steps.iter().map(effort).sum::<f64>()
     }
     fn sample(
         &self,
@@ -259,14 +276,20 @@ impl Maps {
         ])
     }
 }
+/// Evaluate `roots` at every pixel. The rehearsal only adds up what that takes, for `node`.
 fn raster<T: Default + Clone + Send>(
     program: &Program,
     size: usize,
     ready: &Ready,
     roots: &[usize],
+    (budget, node): (&mut Budget, usize),
     collect: impl Fn(&[Rgb]) -> T + Sync,
 ) -> Result<Vec<T>, String> {
     let steps = program.plan(roots, ready);
+    budget.work(program, node, size * size, program.effort(&steps))?;
+    if budget.rehearsal {
+        return Ok(vec![]);
+    }
     let steps = steps.as_slice();
     let collect = &collect;
     let mut pixels = vec![T::default(); size * size];
@@ -298,17 +321,33 @@ fn raster<T: Default + Clone + Send>(
 
 /// Fields kept for the filters of a program, and the memory that these and all
 /// scattered pieces may occupy at the requested resolution. Nothing is ever returned to the
-/// budget, so it also bounds the work for stamps that contain other scatters.
+/// budget.
 const MAX_FILTER_INPUTS: usize = 16;
 const MAX_RASTER_BYTES: usize = 512 * 1024 * 1024;
+/// Time for each pixel of the map, in units of the slowest filter: enough for 512 of them in
+/// every filter input and in the maps. That was all that 1.2.0 accepted. The graphs of large
+/// stamps and of the chances of many pieces could take far longer.
+const MAX_EFFORT: usize = 512 * (MAX_FILTER_INPUTS + 1);
+/// Smaller maps may take as long as one with this many pixels.
+const FEWEST_PIXELS: usize = 64 * 64;
 
+/// What a program has used so far, for the map and for all stamps in it.
 #[derive(Default)]
 struct Budget {
     inputs: usize,
     bytes: usize,
+    effort: f64,
+    /// Pixels of the map, which the effort is measured by.
+    pixels: usize,
+    /// Nothing is drawn: a first round adds up what the second one takes, so that a greedy
+    /// program is refused at once.
+    rehearsal: bool,
+    /// The pieces by scatter call and size of the map below them. Without sharing them, scatters
+    /// inside stamps would be laid out exponentially often.
+    layouts: HashMap<(usize, usize), Arc<Layout>>,
 }
 impl Budget {
-    fn spend(
+    fn keep(
         &mut self,
         program: &Program,
         node: usize,
@@ -326,6 +365,21 @@ impl Budget {
         }
         Ok(())
     }
+    /// `effort` at each of `points`.
+    fn work(
+        &mut self,
+        program: &Program,
+        node: usize,
+        points: usize,
+        effort: f64,
+    ) -> Result<(), String> {
+        self.effort += points as f64 * effort;
+        if self.effort > (MAX_EFFORT * self.pixels.max(FEWEST_PIXELS)) as f64 {
+            let message = "this takes too long to draw. Every stamp, chance and filter input evaluates all that it is made of once more: make them of fewer nodes, or use fewer or smaller pieces";
+            return Err(program.error(node, message));
+        }
+        Ok(())
+    }
 }
 
 /// Rasterize each unique filter input and lay out each scatter once, in graph order, so that
@@ -337,11 +391,12 @@ fn prepare(
     budget: &mut Budget,
 ) -> Result<Ready, String> {
     let mut ready = Ready::new(program);
+    for (k, layout) in ready.layouts.iter_mut().enumerate() {
+        *layout = budget.layouts.get(&(k, size)).cloned();
+    }
     let steps = program.plan(roots, &ready);
-    // Refuse what is too large before spending time on the first raster.
     // Each field to keep, and the first filter that needs it.
     let mut kept = std::collections::BTreeMap::new();
-    let mut calls = std::collections::BTreeSet::new();
     for &Step { node, .. } in &steps {
         match program.nodes[node] {
             Op::Filter(src, filter) => {
@@ -353,65 +408,88 @@ fn prepare(
             Op::Transform(..) => {
                 kept.entry(node).or_insert(node);
             }
-            Op::Scatter(k) if calls.insert(k) => {
-                let bytes = Layout::bytes(&program.scatters[k], size);
-                budget.spend(program, node, 0, bytes)?;
-            }
             _ => {}
         }
-    }
-    for filter in kept.values() {
-        budget.spend(program, *filter, 1, size * size * size_of::<f32>())?;
     }
     for Step { node, .. } in steps {
         if let Op::Scatter(k) = program.nodes[node]
             && ready.layouts[k].is_none()
         {
-            ready.layouts[k] = Some(lay_out(program, k, size, &ready, budget)?);
+            ready.layouts[k] = Some(lay_out(program, node, k, size, &ready, budget)?);
         }
         // A raster may read those of lower nodes, so take them in order as well.
-        if kept.contains_key(&node) {
-            let field = |node: usize| {
-                let data = raster(program, size, &ready, &[node], |values| values[node][0])?;
-                Ok::<_, String>(Field { size, data })
+        if let Some(&filter) = kept.get(&node) {
+            budget.keep(program, filter, 1, size * size * size_of::<f32>())?;
+            let (source, transform) = match program.nodes[node] {
+                Op::Transform(source, how) => (source, Some(how)),
+                _ => (node, None),
             };
-            ready.fields[node] = Some(match program.nodes[node] {
-                Op::Transform(source, how) => field(source)?.transform(how),
-                _ => field(node)?,
+            let collect = |values: &[Rgb]| values[source][0];
+            let data = raster(program, size, &ready, &[source], (budget, filter), collect)?;
+            let field = Field { size, data };
+            if transform.is_some() {
+                budget.work(program, filter, size * size, 0.25)?;
+            }
+            ready.fields[node] = Some(match transform {
+                Some(how) if !budget.rehearsal => field.transform(how),
+                _ => field,
             });
         }
     }
     Ok(ready)
 }
 
-/// Draw the stamp in its own square and place the pieces of scatter call `k`.
+/// Draw the stamp in its own square and place the pieces of scatter call `k`, for `node`.
 fn lay_out(
     program: &Program,
+    node: usize,
     k: usize,
     size: usize,
     ready: &Ready,
     budget: &mut Budget,
-) -> Result<Layout, String> {
+) -> Result<Arc<Layout>, String> {
+    // A stamp may have needed it in the meantime.
+    if let Some(layout) = budget.layouts.get(&(k, size)) {
+        return Ok(layout.clone());
+    }
     let scatter = &program.scatters[k];
+    budget.keep(program, node, 0, Layout::bytes(scatter, size))?;
     let fine = Sprite::resolution(scatter, size);
     let stamp = prepare(program, fine, &[scatter.stamp], budget)?;
-    let samples = raster(program, fine, &stamp, &[scatter.stamp], |values| {
-        values[scatter.stamp][0]
-    })?;
+    let collect = |values: &[Rgb]| values[scatter.stamp][0];
+    let samples = raster(
+        program,
+        fine,
+        &stamp,
+        &[scatter.stamp],
+        (budget, node),
+        collect,
+    )?;
     let steps = program.plan(&[scatter.chance], ready);
-    let mut state = State::new(program);
-    let pixel = |t: f32| ((t * size as f32) as usize).min(size - 1);
-    Layout::new(
-        scatter,
-        Sprite::new(&samples, fine),
-        size,
-        program.seed,
-        |x, y| {
+    // One thread places the pieces, which takes about as long as a filter for each.
+    let pieces = (scatter.n * scatter.n * scatter.layers) as usize;
+    budget.work(program, node, pieces, (1.0 + program.effort(&steps)) * 4.0)?;
+    let layout = if budget.rehearsal {
+        Layout::default()
+    } else {
+        let mut state = State::new(program);
+        let pixel = |t: f32| ((t * size as f32) as usize).min(size - 1);
+        let chance = |x, y| {
             let index = pixel(y) * size + pixel(x);
             program.sample((x, y), index, &steps, ready, &mut state)?;
             Ok(state.values[scatter.chance][0])
-        },
-    )
+        };
+        Layout::new(
+            scatter,
+            Sprite::new(&samples, fine),
+            size,
+            program.seed,
+            chance,
+        )?
+    };
+    let layout = Arc::new(layout);
+    budget.layouts.insert((k, size), layout.clone());
+    Ok(layout)
 }
 
 pub fn bake(program: &Program, size: usize) -> Result<Maps, String> {
@@ -424,10 +502,19 @@ pub fn bake(program: &Program, size: usize) -> Result<Maps, String> {
     roots.extend(program.ao);
     roots.extend(program.emission.map(|(color, _)| color));
     roots.extend(program.opacity.map(|(mask, _)| mask));
-    let ready = prepare(program, size, &roots, &mut Budget::default())?;
-    let pixels = raster(program, size, &ready, &roots, |values| {
-        program.pixel(values)
-    })?;
+    let draw = |rehearsal| {
+        let mut budget = Budget {
+            pixels: size * size,
+            rehearsal,
+            ..Budget::default()
+        };
+        let ready = prepare(program, size, &roots, &mut budget)?;
+        let collect = |values: &[Rgb]| program.pixel(values);
+        let budget = (&mut budget, program.albedo);
+        raster(program, size, &ready, &roots, budget, collect)
+    };
+    draw(true)?;
+    let pixels = draw(false)?;
     Ok(Maps {
         size,
         pixels,

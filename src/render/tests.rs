@@ -125,8 +125,10 @@ fn distance_is_exact_and_wraps() {
     // Smooth fields place the outline between the pixels.
     let field = |src: &str| {
         let p = compile(&format!("pbr(albedo=0,height={src})")).unwrap();
-        let ready = prepare(&p, 128, &[p.height], &mut Budget::default()).unwrap();
-        raster(&p, 128, &ready, &[p.height], |values| values[p.height][0]).unwrap()
+        let mut budget = Budget::default();
+        let ready = prepare(&p, 128, &[p.height], &mut budget).unwrap();
+        let collect = |values: &[Rgb]| values[p.height][0];
+        raster(&p, 128, &ready, &[p.height], (&mut budget, 1), collect).unwrap()
     };
     let around = field("distance(disc(0.21,0.02))");
     let within = field("distance(1-disc(0.21,0.02))");
@@ -626,6 +628,26 @@ fn scattered_pieces_vary_within_their_ranges() {
     }
 }
 #[test]
+fn small_pieces_are_flatter() {
+    // As documented, a piece is value * size / largest size high.
+    let options = "size=0.25..1,turn=0,jitter=0,stack=0,value=0.8";
+    let field = |part: &str| probe(&format!("scatter(box(1,1,0.01),8,{options}){part}"));
+    let (height, mask) = (field(""), field(".mask"));
+    let mut sizes = vec![];
+    for cell in 0..64 {
+        let middle = |k: usize| (k as f32 + 0.5) / 8.0;
+        let (u, v) = (middle(cell % 8), middle(cell / 8));
+        // Share of the cell that the piece covers.
+        let covered = (0..400).filter(|i| mask((u - 0.0625 + *i as f32 / 3200.0, v)) > 0.5);
+        let size = covered.count() as f32 / 400.0;
+        let expected = 0.8 * size;
+        assert!((height((u, v)) - expected).abs() < 0.03, "{size}");
+        sizes.push(size);
+    }
+    sizes.sort_by(f32::total_cmp);
+    assert!(sizes[0] < 0.35 && sizes[63] > 0.9, "{sizes:?}");
+}
+#[test]
 fn scattered_pieces_reappear_across_edges() {
     for options in ["size=1.5", "size=0.5..4,layers=2", "size=2,stack=0"] {
         let field = |part: &str| probe(&format!("scatter(disc(0.5,0.2),3,{options}){part}"));
@@ -757,14 +779,24 @@ fn scatter_errors_and_limits() {
             "duplicate scatter option 'size'",
         ),
         ("scatter(DISC,4,size=2..1)", "low..high within 0.05..4"),
-        ("scatter(DISC,4,size=noise(3))", "constant"),
+        ("scatter(DISC,4,size=noise(3))", "size: expected a constant"),
         ("scatter(DISC,4,turn=0..400)", "-360..360"),
         (
             "scatter(DISC,4,jitter=0..1)",
-            "jitter takes a constant within 0..1",
+            "jitter: expected a constant within 0..1",
         ),
-        ("scatter(DISC,4,chance=\"#ffffff\")", "scalar"),
-        ("scatter(DISC,4,layers=17)", "integer in 1..16"),
+        (
+            "scatter(DISC,4,chance=\"#ffffff\")",
+            "chance: expected a scalar",
+        ),
+        (
+            "scatter(DISC,4,layers=17)",
+            "layers: expected integer in 1..16",
+        ),
+        (
+            "scatter(DISC,4,seed=12345)",
+            "seed: expected integer in 0..9999",
+        ),
         ("scatter(DISC,4,size=4,layers=5)", "at most 64"),
     ] {
         let field = field.replace("DISC", disc);
@@ -780,6 +812,27 @@ fn scatter_errors_and_limits() {
     let error = many(17, "9").err().unwrap();
     assert!(
         error.starts_with("line 18: ") && error.contains("16 scatter"),
+        "{error}"
+    );
+    // What piles up over a point is limited for all calls together ...
+    assert!(many(4, "8,size=2,layers=16").is_ok());
+    let error = many(5, "8,size=2,layers=16").err().unwrap();
+    assert!(
+        error.starts_with("line 6: ") && error.contains("at most 256"),
+        "{error}"
+    );
+    // ... including the copies that warp, rotate and at() make of them.
+    let copies = |count: usize| {
+        let copies = (0..count).map(|i| format!("\n+ warp(s, 0.1, {i})"));
+        let copies = copies.collect::<String>();
+        compile(&format!(
+            "s = scatter({disc},8,size=2,layers=16)\npbr(albedo=0{copies})"
+        ))
+    };
+    assert!(copies(3).is_ok());
+    let error = copies(4).err().unwrap();
+    assert!(
+        error.starts_with("line 6: ") && error.contains("at most 256"),
         "{error}"
     );
     // The largest calls are refused together, before the first one is drawn.
@@ -870,6 +923,11 @@ fn hexagons_are_regular() {
         assert!((side * 14.0 - 1.0).abs() < 0.03, "{side}");
         assert!((corner / side * row - 1.0).abs() < 0.04, "{corner} {side}");
     }
+    // Coordinates in widths, as documented: they are 1 wide and 1.155 tall.
+    let most = |part: &dyn Fn((f32, f32)) -> f32| {
+        points(20000).map(|uv| part(uv).abs()).fold(0.0, f32::max)
+    };
+    assert!((most(&x) - 0.5).abs() < 0.01 && (most(&y) - 0.577).abs() < 0.01);
 }
 #[test]
 fn herringbone_planks_have_the_stated_ratio() {
@@ -894,6 +952,82 @@ fn herringbone_planks_have_the_stated_ratio() {
         }
     }
     assert!(flat > 120 && upright > 120, "{flat} {upright}");
+}
+#[test]
+fn what_takes_too_long_is_refused_at_once() {
+    // A field of many slow nodes.
+    let slow = |count: usize| {
+        let filters = "+occlusion(g,r,r)".repeat(count);
+        format!("g=noise(3) r=0.1\nslow=0{filters}\n")
+    };
+    let size = 2048;
+    let rehearse = |src: &str| {
+        let p = compile(src).unwrap();
+        assert!(p.nodes.len() <= 512, "{}", p.nodes.len());
+        let mut budget = Budget {
+            pixels: size * size,
+            rehearsal: true,
+            ..Budget::default()
+        };
+        prepare(&p, size, &[p.albedo], &mut budget).map(|_| ())
+    };
+    // Whatever 1.2.0 accepted is fine: 512 nodes, for 16 filter inputs and for the maps.
+    let inputs = (0..15).map(|i| format!("+erode(slow*{i},r)"));
+    let most = slow(210) + "pbr(albedo=slow" + &inputs.collect::<String>() + ")";
+    assert_eq!(rehearse(&most), Ok(()));
+    // Not so if stamps with more pixels than the map repeat it, or the chances of many pieces.
+    let nested = (1..8).map(|k| format!("s{k}=scatter(s{},1,size=4)\n", k - 1));
+    let nested = nested.collect::<String>();
+    for greedy in [
+        "\npbr(albedo=scatter(disc(0.4,0.1),256,size=0.05,layers=16,chance=slow))".to_string(),
+        format!("\ns0=scatter(slow,1,size=4)\n{nested} pbr(albedo=s7)"),
+    ] {
+        let p = compile(&(slow(20) + &greedy)).unwrap();
+        let error = bake(&p, 16).err().unwrap();
+        assert!(
+            error.starts_with("line 4: ") && error.contains("too long"),
+            "{error}"
+        );
+    }
+}
+#[test]
+fn scatters_inside_stamps_are_laid_out_once() {
+    // Every stamp holds all scatters before it.
+    let bytes = |levels: usize| {
+        let mut src = "s0=scatter(disc(0.4,0.1),1,size=0.05) sum0=s0".to_string();
+        for k in 1..levels {
+            let before = k - 1;
+            src +=
+                &format!(" s{k}=scatter(sum{before},1,size=0.05,seed={k}) sum{k}=sum{before}+s{k}");
+        }
+        let p = compile(&format!("{src} pbr(albedo=sum{})", levels - 1)).unwrap();
+        let mut budget = Budget::default();
+        prepare(&p, 16, &[p.albedo], &mut budget).unwrap();
+        budget.bytes
+    };
+    let (few, many) = (bytes(4), bytes(8));
+    assert!(many < few * 3, "{few} {many}");
+}
+#[test]
+fn one_property_of_a_unit_leads_to_the_others() {
+    for (property, pattern) in [
+        ("voronoi(5).distance", "voronoi(5)"),
+        ("bricks(4,2,0.1,0.1).x", "bricks(4,2,0.1,0.1)"),
+        (
+            "warp(voronoi(5).id,0.1,noise(3))",
+            "warp(voronoi(5),0.1,noise(3))",
+        ),
+    ] {
+        for part in ["id", "x", "y"] {
+            for uv in [(0.1, 0.2), (0.45, 0.6), (0.8, 0.95)] {
+                assert_eq!(
+                    at(&format!("({property}).{part}"), uv),
+                    at(&format!("({pattern}).{part}"), uv),
+                    "{property} {part}"
+                );
+            }
+        }
+    }
 }
 #[test]
 fn at_reads_a_field_at_given_coordinates() {
@@ -979,11 +1113,27 @@ fn coordinate_and_math_errors() {
         ("at(erode(noise(4),0.1),0,0)", "their input"),
         ("atan2(\"#ffffff\",1)", "scalar"),
         ("noise(5/2)", "integer"),
-        ("pow(10,30)*pow(10,30)", "too large"),
+        ("noise(4/(2-2))", "no finite value"),
+        ("noise(pow(10,30)*pow(10,30))", "no finite value"),
+        ("1/0", "division by zero"),
     ] {
         let error = compile(&format!("pbr(\n\nalbedo={field})")).err().unwrap();
         assert!(error.contains(message), "{field}: {error}");
         assert!(error.starts_with("line 3: "), "{error}");
+    }
+    // Constant math needs a finite result only where a map uses it.
+    let huge = "9".repeat(30);
+    for math in ["1/(0.5-0.5)", "HUGE*HUGE", "-(HUGE*HUGE)"] {
+        let math = math.replace("HUGE", &huge);
+        let unused = format!("a={math}\nb=abs(a-a)+max(a,1)\npbr(albedo=1)");
+        let p = compile(&unused).unwrap_or_else(|e| panic!("{math}: {e}"));
+        assert!(bake(&p, 16).is_ok(), "{math}");
+        let used = format!("a=1\nb={math}\npbr(albedo=b)");
+        let error = bake(&compile(&used).unwrap(), 16).err().unwrap();
+        assert!(
+            error.starts_with("line 2: ") && error.contains("not a finite number"),
+            "{error}"
+        );
     }
     // Problems that depend on the position name the line as well.
     let p = compile("a = noise(4)\nb = 1 / (a - a)\npbr(albedo=b)").unwrap();
