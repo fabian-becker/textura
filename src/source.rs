@@ -74,6 +74,10 @@ pub fn tokens(line: &str) -> impl Iterator<Item = Result<(usize, &str)>> {
         Some(Ok((at - length, &rest[..length])))
     })
 }
+/// Whether a definition can end with this token. An empty one is the start of the file.
+fn can_end(token: &str) -> bool {
+    token.is_empty() || token.contains(|c: char| c.is_ascii_alphanumeric() || "_\")}".contains(c))
+}
 
 impl Source {
     pub fn link(program: &str, files: &dyn Files) -> Result<Self> {
@@ -98,7 +102,9 @@ impl Source {
         self.lines.push(origin);
     }
     fn add(&mut self, text: &str, file: usize, depth: usize, files: &dyn Files) -> Result<()> {
-        let mut open = 0;
+        // Open parentheses and braces, and the last token with its line.
+        let (mut open, mut body) = (0, 0);
+        let (mut last, mut end) = ("", (file, 1));
         for (i, line) in text.lines().enumerate() {
             let here = (file, i + 1);
             // Where the part begins that is not copied yet, and the word `include` if it came
@@ -109,6 +115,8 @@ impl Source {
                 match token {
                     "(" => open += 1,
                     ")" => open -= 1,
+                    "{" => body += 1,
+                    "}" => body -= 1,
                     // Within parentheses, `seed` is an option of scatter.
                     "pbr" | "seed" if file > 0 && open == 0 => {
                         let message = format!("included files hold only definitions, no {token}");
@@ -119,17 +127,28 @@ impl Source {
                 if let Some(start) = word
                     && token.starts_with('"')
                 {
+                    // What is missing would otherwise be looked for in the other file.
+                    if open != 0 || body != 0 || !can_end(last) {
+                        let message = "the definition before include is incomplete";
+                        return Err(self.error(here, message));
+                    }
                     if !line[rest..start].trim().is_empty() {
                         self.push(&line[rest..start], here);
                     }
                     rest = at + token.len();
                     self.include(token.trim_matches('"'), here, depth, files)?;
                 }
+                if token != "include" || word.is_some() {
+                    (last, end) = (token, here);
+                }
                 word = (token == "include").then_some(at);
             }
             if rest == 0 || !line[rest..].trim().is_empty() {
                 self.push(&line[rest..], here);
             }
+        }
+        if file > 0 && (open != 0 || body != 0 || !can_end(last)) {
+            return Err(self.error(end, "the last definition of this file is incomplete"));
         }
         Ok(())
     }
@@ -242,6 +261,26 @@ mod tests {
         assert_eq!(Source::link(&source.text, &()).unwrap().text, source.text);
     }
     #[test]
+    fn includes_may_follow_any_finished_definition() {
+        let shelf = &[("a.tex", "// nothing\n"), ("b.tex", "x_ = 1. // note")];
+        for before in [
+            "",
+            "// note =\n",
+            "a = 1.",
+            "a = 0.5 include \"b.tex\"",
+            "a = \"#ff0000\"\n",
+            "fn f(a) { return a }",
+            "a = max(1, 2)",
+            "include = 3 a = include",
+            "_ = 1 a = _",
+        ] {
+            let program = format!("{before} include \"a.tex\" pbr(albedo=1)");
+            if let Err(error) = Source::link(&program, &Shelf(shelf)) {
+                panic!("{program}: {error}");
+            }
+        }
+    }
+    #[test]
     fn include_errors_name_the_file_and_line() {
         const LOOP: &[(&str, &str)] = &[
             ("1.tex", "include \"2.tex\""),
@@ -271,6 +310,32 @@ mod tests {
                 "include \"a.tex\"",
                 &[("a.tex", "seed = 4")],
                 "a.tex line 1: included files hold only definitions, no seed",
+            ),
+            // The line that is not finished is named, not the first one after it.
+            (
+                "a = 1\nseed =\ninclude \"a.tex\"",
+                &[("a.tex", "b = 2")],
+                "line 3: the definition before include is incomplete",
+            ),
+            (
+                "a = noise(3\n\ninclude \"a.tex\" pbr(albedo=a)",
+                &[("a.tex", "b = 2")],
+                "line 3: the definition before include is incomplete",
+            ),
+            (
+                "fn f(a) { include \"a.tex\" return a }",
+                &[("a.tex", "b = 2")],
+                "line 1: the definition before include is incomplete",
+            ),
+            (
+                "include \"a.tex\"\npbr(albedo=b)",
+                &[("a.tex", "b = 1 +\n\n// more")],
+                "a.tex line 1: the last definition of this file is incomplete",
+            ),
+            (
+                "include \"a.tex\"\npbr(albedo=b)",
+                &[("a.tex", "b = 1\nfn f(a) {\n return a")],
+                "a.tex line 3: the last definition of this file is incomplete",
             ),
             (
                 "include \"1.tex\"",
