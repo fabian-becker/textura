@@ -98,6 +98,8 @@ field that you draw around the middle of the tile.
   </tr>
   <tr>
     <td width="33%" valign="top"><img src="functions/occlusion.png" width="192" alt="occlusion(voronoi(6), 0.04, 0.6)"><br><code>occlusion(voronoi(6), 0.04, 0.6)</code><br>Estimated ambient visibility; white is open. Use as <code>pbr(..., ao=...)</code>.</td>
+    <td width="33%" valign="top"><img src="functions/blur.png" width="192" alt="blur(voronoi(6), 0.05)"><br><code>blur(voronoi(6), 0.05)</code><br>Soft average, close to a Gaussian that ends at the radius.</td>
+    <td width="33%" valign="top"><img src="functions/distance.png" width="192" alt="distance to scattered triangles"><br><code>distance(scatter(polygon(3, 0.5, 0.01), 3, chance=0.6).mask) * 5</code><br>Distance in tile widths to where a mask reaches 0.5: outlines, halos and worn edges.</td>
   </tr>
 </table>
 

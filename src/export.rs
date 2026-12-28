@@ -920,6 +920,11 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         ("slope_blur", "slope_blur(fbm(6, 5), fbm(3, 2), 0.04)"),
         ("curvature", "curvature(voronoi(6), 0.02)"),
         ("occlusion", "occlusion(voronoi(6), 0.04, 0.6)"),
+        ("blur", "blur(voronoi(6), 0.05)"),
+        (
+            "distance",
+            "distance(scatter(polygon(3, 0.5, 0.01), 3, chance=0.6).mask) * 5",
+        ),
         (
             "warp",
             "warp(bricks(8, 4, 0.065, 0.085), (noise(9) - 0.5) * 0.03, (noise(8) - 0.5) * 0.03)",
@@ -953,6 +958,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         "pebbles",
         "parquet",
         "tomettes",
+        "hex_deck",
     ];
     /// Also shown as a whole contact sheet in the README.
     const SHEETS: &[&str] = &["brick", "old_brick", "foundry", "slate", "leaf_litter"];

@@ -65,6 +65,7 @@ your own.
     <td align="center"><a href="examples/pebbles.tex"><img src="docs/gallery/pebbles.png" width="170" alt="River pebbles in wet sand" title="River pebbles in wet sand"></a><br><b>pebbles</b></td>
     <td align="center"><a href="examples/parquet.tex"><img src="docs/gallery/parquet.png" width="170" alt="Oak parquet in a herringbone" title="Oak parquet in a herringbone"></a><br><b>parquet</b></td>
     <td align="center"><a href="examples/tomettes.tex"><img src="docs/gallery/tomettes.png" width="170" alt="Old hexagonal terracotta tiles" title="Old hexagonal terracotta tiles"></a><br><b>tomettes</b></td>
+    <td align="center"><a href="examples/hex_deck.tex"><img src="docs/gallery/hex_deck.png" width="170" alt="Spaceship deck with light in the seams" title="Spaceship deck with light in the seams"></a><br><b>hex_deck</b></td>
   </tr>
 </table>
 
@@ -277,7 +278,9 @@ pbr(panel, strength=0.015, ao=occlusion(panel.height, 0.035, 0.02))
 Presets `"steel"`, `"rust"` and `"concrete"` return regular surfaces. Use them
 directly, layer them, or read their channels to build a new surface. All random
 variation uses the program seed. `directional_noise`, `scratches` and the wrapped
-filters (`erode`, `slope_blur`, `curvature`, `occlusion`) are ordinary functions.
+filters (`blur`, `erode`, `slope_blur`, `curvature`, `occlusion`, `distance`) are ordinary
+functions. `distance(mask)` measures how far each point is from a mask, for halos, outlines
+and worn edges as in [`hex_deck.tex`](examples/hex_deck.tex).
 
 Set `ao=...` on the final `pbr` (not `surface`) to export an AO map and modulate
 ambient lighting in the preview. The albedo stays unshaded. Without `ao`, the output
@@ -287,7 +290,8 @@ is the original five maps.
 the engine. `opacity=field` adds an opacity map and the alpha channel of the albedo. It
 blends by default; `cutout=0.5` on `pbr` cuts hard-edged holes. Both belong to a surface
 like the other channels, so `layer` mixes them, or go last: `pbr(s, opacity=holes)`. See
-[`lava.tex`](examples/lava.tex) and [`grate.tex`](examples/grate.tex).
+[`lava.tex`](examples/lava.tex), [`hex_deck.tex`](examples/hex_deck.tex) and
+[`grate.tex`](examples/grate.tex).
 
 ### One mask, four channels
 

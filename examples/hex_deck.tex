@@ -1,0 +1,45 @@
+// Deck plates of a spaceship: worn hexagons with light running through the seams.
+seed = 21
+h = hexagons(5, 0.055, 0.025)
+pick = fract(h.id * 83)
+plate = smoothstep(0.1, 0.9, h)
+seam = distance(1 - h)                             // how far a point is from the seams
+r = sqrt(h.x * h.x + h.y * h.y)
+rim = 0.5 - max(abs(h.x), abs(h.x) * 0.5 + abs(h.y) * 0.866)
+
+// A third of the plates get a raised panel, a third tread, the rest slots.
+kind = floor(pick * 3)
+one = 1 - min(1, kind)
+two = 1 - min(1, abs(kind - 1))
+three = 1 - min(1, abs(kind - 2))
+inner = smoothstep(0.115, 0.125, rim)
+groove = 1 - smoothstep(0.004, 0.009, abs(rim - 0.12))
+tread = at(rotate(dots(26, 26, 0.36, 0.2), 1, 1), h.x * 0.5, h.y * 0.5) * inner * two
+slots = smoothstep(0.55, 0.7, sin(h.y * 62)) * smoothstep(0.17, 0.18, rim) * three
+corner = mod(atan2(h.y, h.x), pi / 3) - pi / 6
+bolt_x = r * cos(corner) - 0.465
+bolt_y = r * sin(corner)
+bolt = smoothstep(0, 0.008, 0.026 - sqrt(bolt_x * bolt_x + bolt_y * bolt_y))
+
+grain = fbm(48, 4)
+wide = fbm(4, 5)
+height = plate * 0.5 + inner * one * 0.14 + tread * 0.12 - slots * 0.3 - groove * 0.07 + bolt * 0.1 + grain * 0.012
+
+// Paint wears off along the edges and in long scratches.
+edge = smoothstep(0.50, 0.53, curvature(blur(height, 0.002), 0.004))
+marks = max(scratches(7, 0.014, 35), scratches(10, 0.01, -20))
+bare = clamp(edge * smoothstep(0.35, 0.55, wide + grain * 0.3) + marks * smoothstep(0.5, 0.6, wide)) * plate
+dust = blur(1 - plate, 0.035) * 1.2 + smoothstep(0.5, 0.8, fbm(6, 6)) * 0.5
+
+tint = ramp(h.id, 0, "#23292f", 0.4, "#343c44", 0.7, "#48525b", 0.8, "#59646c", 0.81, "#8f4a19", 1, "#b8641f")
+paint = surface(albedo=mix(tint * (0.8 + grain * 0.4), "#1b1a18", clamp(dust) * 0.6), height=height,
+                roughness=0.42 + grain * 0.18 + clamp(dust) * 0.3, metallic=0.1)
+steel = surface(albedo="#8d949a" * (0.75 + grain * 0.4), height=height - 0.01, roughness=0.3 + grain * 0.2, metallic=1)
+rubber = surface(albedo="#0c0f12", height=0.02, roughness=0.8)
+floor = layer(rubber, layer(paint, steel, bare), plate)
+
+// The light is a line in the middle of each seam and fades over the plates beside it.
+power = ramp(fbm(3, 3), 0.35, 0.25, 0.6, 1)
+line = 1 - smoothstep(0, 0.006, distance(threshold(rim, 0.010)))
+glow = line + pow(1 - clamp(seam / 0.05), 3) * 0.10 * plate
+pbr(floor, emission="#1fc8ff" * glow * power, emission_strength=3, ao=occlusion(height, 0.02, 0.04), strength=0.02)
