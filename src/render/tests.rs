@@ -670,6 +670,27 @@ fn scatter_errors_and_limits() {
         error.starts_with("line 18: ") && error.contains("16 scatter"),
         "{error}"
     );
+    // What piles up over a point is limited for all calls together ...
+    assert!(many(4, "8,size=2,layers=16").is_ok());
+    let error = many(5, "8,size=2,layers=16").err().unwrap();
+    assert!(
+        error.starts_with("line 6: ") && error.contains("at most 256"),
+        "{error}"
+    );
+    // ... including the copies that warp, rotate and at() make of them.
+    let copies = |count: usize| {
+        let copies = (0..count).map(|i| format!("\n+ warp(s, 0.1, {i})"));
+        let copies = copies.collect::<String>();
+        compile(&format!(
+            "s = scatter({disc},8,size=2,layers=16)\npbr(albedo=0{copies})"
+        ))
+    };
+    assert!(copies(3).is_ok());
+    let error = copies(4).err().unwrap();
+    assert!(
+        error.starts_with("line 6: ") && error.contains("at most 256"),
+        "{error}"
+    );
     // The largest calls are refused together, before the first one is drawn.
     let greedy = many(4, "256,size=2,layers=16").unwrap();
     let error = bake(&greedy, 16).err().unwrap();
@@ -677,6 +698,61 @@ fn scatter_errors_and_limits() {
         error.starts_with("line 4: ") && error.contains("512 MiB"),
         "{error}"
     );
+}
+#[test]
+fn what_takes_too_long_is_refused_at_once() {
+    // A field of many slow nodes.
+    let slow = |count: usize| {
+        let filters = "+occlusion(g,r,r)".repeat(count);
+        format!("g=noise(3) r=0.1\nslow=0{filters}\n")
+    };
+    let size = 2048;
+    let rehearse = |src: &str| {
+        let p = compile(src).unwrap();
+        assert!(p.nodes.len() <= 512, "{}", p.nodes.len());
+        let mut budget = Budget {
+            pixels: size * size,
+            rehearsal: true,
+            ..Budget::default()
+        };
+        prepare(&p, size, &[p.albedo], &mut budget).map(|_| ())
+    };
+    // Whatever 1.2.0 accepted is fine: 512 nodes, for 16 filter inputs and for the maps.
+    let inputs = (0..15).map(|i| format!("+erode(slow*{i},r)"));
+    let most = slow(210) + "pbr(albedo=slow" + &inputs.collect::<String>() + ")";
+    assert_eq!(rehearse(&most), Ok(()));
+    // Not so if stamps with more pixels than the map repeat it, or the chances of many pieces.
+    let nested = (1..8).map(|k| format!("s{k}=scatter(s{},1,size=4)\n", k - 1));
+    let nested = nested.collect::<String>();
+    for greedy in [
+        "\npbr(albedo=scatter(disc(0.4,0.1),256,size=0.05,layers=16,chance=slow))".to_string(),
+        format!("\ns0=scatter(slow,1,size=4)\n{nested} pbr(albedo=s7)"),
+    ] {
+        let p = compile(&(slow(20) + &greedy)).unwrap();
+        let error = bake(&p, 16).err().unwrap();
+        assert!(
+            error.starts_with("line 4: ") && error.contains("too long"),
+            "{error}"
+        );
+    }
+}
+#[test]
+fn scatters_inside_stamps_are_laid_out_once() {
+    // Every stamp holds all scatters before it.
+    let bytes = |levels: usize| {
+        let mut src = "s0=scatter(disc(0.4,0.1),1,size=0.05) sum0=s0".to_string();
+        for k in 1..levels {
+            let before = k - 1;
+            src +=
+                &format!(" s{k}=scatter(sum{before},1,size=0.05,seed={k}) sum{k}=sum{before}+s{k}");
+        }
+        let p = compile(&format!("{src} pbr(albedo=sum{})", levels - 1)).unwrap();
+        let mut budget = Budget::default();
+        prepare(&p, 16, &[p.albedo], &mut budget).unwrap();
+        budget.bytes
+    };
+    let (few, many) = (bytes(4), bytes(8));
+    assert!(many < few * 3, "{few} {many}");
 }
 #[test]
 fn one_property_of_a_unit_leads_to_the_others() {

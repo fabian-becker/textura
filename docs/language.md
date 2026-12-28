@@ -126,9 +126,11 @@ at export.
   (0: in the middle of its cell), chance=1 (share of the pieces; a field makes clusters),
   layers=1 (1..16; 3 or more cover the ground), seed=0 (other places than another call),
   stack=0.5 (share of the height that is the order in the pile, for flat pieces lying on each
-  other; at 0 the highest point wins, for stones). layers*size*size <= 64, at most 16 calls.
+  other; at 0 the highest point wins, for stones).
   s is the height, 0 between the pieces. s.mask is the coverage; s.id, s.x and s.y belong to
-  the piece on top, in stamp coordinates.
+  the piece on top, in stamp coordinates. At most 16 calls; layers*size*size <= 64 in
+  each and <= 256 in all, where every warp, rotate and at() of a scatter counts again. Stamps
+  and chances made of many slow nodes are refused if they take too long.
 - pow(x,y), sqrt(x), floor(x), fract(x), mod(x,y), sin(x), cos(x), atan2(y,x), pi. Angles are
   radians. A negative x counts as 0 in pow and sqrt; mod(x,0) and pow(0,-1) are 0.
 - checker(evenColumns, evenRows), dots(columns, rows, radius, feather):

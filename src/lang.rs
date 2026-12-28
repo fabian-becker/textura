@@ -155,10 +155,18 @@ pub struct Scatter {
     pub stack: f32,
     pub seed: u32,
 }
+impl Scatter {
+    /// How many pieces lie over a point on average, counting empty parts of the stamps.
+    pub fn cover(&self) -> f32 {
+        self.layers as f32 * self.size.1 * self.size.1
+    }
+}
 /// Scatter calls per program. Each draws its own stamp and table of pieces.
 const MAX_SCATTERS: usize = 16;
-/// How many pieces may lie over a point on average, counting empty parts of the stamps.
+/// Limits for the cover of one call and of all scatter nodes together: a pixel looks at every
+/// piece over it, once for each node.
 const MAX_COVER: f32 = 64.0;
+const MAX_TOTAL_COVER: f32 = 256.0;
 
 /// The functions below define what would otherwise be NaN or infinite, so that a program
 /// never has to guard them.
@@ -276,6 +284,8 @@ struct Parser<'a> {
     /// The graph keeps the math itself, so only a map that needs it asks for a finite result.
     constants: Vec<Option<f32>>,
     scatters: Vec<Scatter>,
+    /// Cover of all scatter nodes so far.
+    cover: f32,
 }
 
 /// Length of the number at the start of `s`. The dots of a range are not part of it.
@@ -330,6 +340,7 @@ pub fn compile(src: &str) -> Result<Program> {
         colors: vec![],
         constants: vec![],
         scatters: vec![],
+        cover: 0.0,
     };
     p.program()
         .map_err(|msg| format!("line {}: {msg}", p.line()))
@@ -379,6 +390,17 @@ impl<'a> Parser<'a> {
     fn push_at(&mut self, op: Op, uv: Option<Id>) -> Result<Id> {
         if self.nodes.len() >= MAX_OPS {
             return Err(format!("limit of {MAX_OPS} operations exceeded"));
+        }
+        if let Op::Scatter(k) = op {
+            self.cover += self.scatters[k].cover();
+            if self.cover > MAX_TOTAL_COVER {
+                return Err(format!(
+                    "the scatters up to here pile up {} pieces per point; keep the sum of layers * \
+                     size * size at most {MAX_TOTAL_COVER}, counting every warp, rotate and at() \
+                     of a scatter again",
+                    self.cover
+                ));
+            }
         }
         let color = match op {
             Op::Color(_) => true,
