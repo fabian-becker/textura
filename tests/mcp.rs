@@ -1,100 +1,9 @@
 #![cfg(feature = "mcp")]
 mod common;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use common::Scratch;
+use common::{Client, Scratch};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{BufRead, BufReader, Write},
-    path::Path,
-    process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc,
-    time::Duration,
-};
-
-struct Client {
-    child: Child,
-    stdin: ChildStdin,
-    receiver: mpsc::Receiver<String>,
-    id: u64,
-}
-
-impl Client {
-    fn start(root: &Path) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_textura"))
-            .arg("mcp")
-            .arg(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (sender, receiver) = mpsc::channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                if sender.send(line.unwrap()).is_err() {
-                    break;
-                }
-            }
-        });
-
-        Self {
-            child,
-            stdin,
-            receiver,
-            id: 0,
-        }
-    }
-
-    fn exchange(&mut self, method: &str, params: Value) -> Value {
-        let mut msg = json!({"jsonrpc":"2.0","method":method,"params":params});
-        let notify = method.starts_with("notifications/");
-        if !notify {
-            self.id += 1;
-            msg["id"] = json!(self.id);
-        }
-        writeln!(self.stdin, "{msg}").unwrap();
-        self.stdin.flush().unwrap();
-        if notify {
-            return Value::Null;
-        }
-        let line = self
-            .receiver
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap_or_else(|e| panic!("no MCP response to {method}: {e}"));
-        let reply: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["id"], self.id);
-        reply
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let reply = self.exchange(method, params);
-        assert!(reply.get("error").is_none(), "{reply}");
-        reply["result"].clone()
-    }
-
-    fn initialize(&mut self) {
-        let info = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-11-25",
-                "capabilities": {},
-                "clientInfo": {"name":"test","version":"1"}
-            }),
-        );
-        assert_eq!(info["serverInfo"]["name"], "textura");
-        assert_eq!(info["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
-        self.request("notifications/initialized", json!({}));
-        let list = self.request("tools/list", json!({}));
-        assert_eq!(list["tools"].as_array().unwrap().len(), 4);
-    }
-
-    fn close(mut self) {
-        drop(self.stdin);
-        assert!(self.child.wait().unwrap().success());
-    }
-}
+use std::{fs, path::Path, process::Command};
 
 #[test]
 fn discovery_first_lists_tools_without_initialize() {
@@ -142,16 +51,7 @@ fn stdio_session_and_cli_agree() {
     let exe = env!("CARGO_BIN_EXE_textura");
     let mut client = Client::start(&root);
     client.initialize();
-    let mut call = |name: &str, args: Value, err: bool| {
-        let result = client.request("tools/call", json!({"name":name,"arguments":args}));
-        assert_eq!(
-            result["isError"].as_bool().unwrap_or(false),
-            err,
-            "{}",
-            result["content"][0]
-        );
-        result["content"].clone()
-    };
+    let mut call = |name: &str, args: Value, err: bool| client.call(name, args, err);
     let src = include_str!("../examples/foundry.tex");
     let first = call("eval", json!({"code":src,"size":32}), false);
     assert_eq!(first[1]["mimeType"], "image/png");

@@ -692,7 +692,7 @@ mod tests {
     use super::*;
 
     fn baked(src: &str) -> Maps {
-        crate::render::bake(&crate::lang::compile(src).unwrap(), 16).unwrap()
+        crate::render::bake(&crate::lang::compile(src, &()).unwrap(), 16).unwrap()
     }
     fn lit(channels: &str, n: Rgb) -> [u8; 3] {
         let maps = baked(&format!("pbr(albedo=0.6, {channels})"));
@@ -787,6 +787,12 @@ mod tests {
 #[cfg(test)]
 mod docs {
     use super::*;
+
+    fn compile(src: &str) -> crate::lang::Program {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+        let files = crate::files::Folder::new(examples);
+        crate::lang::compile(src, &files).unwrap_or_else(|e| panic!("{e}\n{src}"))
+    }
 
     /// Square studio sphere without captions, for the README gallery.
     fn sphere_card(m: &Maps, px: usize) -> Result<Vec<u8>> {
@@ -992,8 +998,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
                 "{name}"
             );
             let src = std::fs::read_to_string(root.join(format!("examples/{name}.tex"))).unwrap();
-            let program = crate::lang::compile(&src).unwrap_or_else(|e| panic!("{name}: {e}"));
-            crate::render::bake(&program, 32).unwrap_or_else(|e| panic!("{name}: {e}"));
+            crate::render::bake(&compile(&src), 32).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
 
@@ -1009,9 +1014,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         };
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let write = |path: String, png: Vec<u8>| std::fs::write(root.join(path), png).unwrap();
-        let bake = |src: &str, size| {
-            crate::render::bake(&crate::lang::compile(src).unwrap(), size).unwrap()
-        };
+        let bake = |src: &str, size| crate::render::bake(&compile(src), size).unwrap();
         std::fs::create_dir_all(root.join("docs/gallery")).unwrap();
         std::fs::create_dir_all(root.join("docs/functions")).unwrap();
         std::thread::scope(|scope| {

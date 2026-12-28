@@ -1,5 +1,9 @@
 use super::*;
-use crate::lang::{Alpha, Part, Transform, compile};
+use crate::lang::{self, Alpha, Part, Transform};
+/// Compile a program that needs no files.
+fn compile(src: &str) -> Result<Program, String> {
+    lang::compile(src, &())
+}
 #[test]
 fn recipe_periodicity() {
     for src in [
@@ -1032,6 +1036,182 @@ fn move_ramp_and_tint_errors() {
     });
     let error = compile(&format!("{nested} pbr(albedo=a20)")).err().unwrap();
     assert!(error.contains("1024"), "{error}");
+}
+#[test]
+fn functions_stand_for_their_body() {
+    let bake = |src: &str| {
+        let p = compile(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+        bake(&p, 32).unwrap().pixels
+    };
+    for (with, without) in [
+        (
+            "fn half(x) { return x / 2 } pbr(albedo=half(noise(4)) + half(0.5), height=half(1))",
+            "pbr(albedo=noise(4) / 2 + 0.25, height=0.5)",
+        ),
+        // Constants stay constants, and patterns keep their fields.
+        (
+            "fn tiles(n, gap) { wide = n * 2 return grid(n, wide, gap, 0.1) }
+             t = tiles(3, 0.1) pbr(albedo=t.id, height=tiles(2, 0).x + 0.5)",
+            "t = grid(3, 6, 0.1, 0.1) pbr(albedo=t.id, height=grid(2, 4, 0, 0.1).x + 0.5)",
+        ),
+        // Surfaces go in and out, and a function may use the ones before it.
+        (
+            "fn dots4(r) { return dots(4, 4, r, r) }
+             fn spotted(base, paint) {
+               coat = surface(base, albedo=paint, metallic=1)
+               return layer(base, coat, dots4(0.4))
+             }
+             s = surface(albedo=0.2, height=0.5)
+             pbr(spotted(s, \"#ff0000\"), roughness=spotted(s, 1).metallic)",
+            "m = dots(4, 4, 0.4, 0.4) s = surface(albedo=0.2, height=0.5)
+             pbr(layer(s, surface(albedo=\"#ff0000\", height=0.5, metallic=1), m), roughness=m)",
+        ),
+        // Locals and parameters hide globals, and only within the function.
+        (
+            "x = 0.2 a = 0.1 fn f(a) { y = a + x x = y * 2 return x } pbr(albedo=f(0.1) + x + a)",
+            "pbr(albedo=0.9)",
+        ),
+        // A function of the program goes before a built-in one.
+        (
+            "fn clamp(x) { return x / 2 } pbr(albedo=clamp(1))",
+            "pbr(albedo=0.5)",
+        ),
+        (
+            "fn one() { return 1 } seed = 4 pbr(albedo=one() * noise(3))",
+            "seed = 4 pbr(albedo=noise(3))",
+        ),
+        // These words were ordinary names before there were functions.
+        (
+            "fn = 0.5 include = 0.25 return = 0.125 pbr(albedo=fn + include + return)",
+            "pbr(albedo=0.875)",
+        ),
+    ] {
+        assert_eq!(bake(with), bake(without), "{with}");
+    }
+}
+#[test]
+fn function_errors_name_both_lines() {
+    let fail = |src: &str| {
+        compile(src)
+            .err()
+            .unwrap_or_else(|| panic!("no error: {src}"))
+    };
+    for (program, message) in [
+        (
+            "fn f(a) {\n return a + b }\nb = 1\npbr(albedo=f(1))",
+            "line 2 (called on line 4): unknown variable or token 'b'",
+        ),
+        (
+            "fn f(a) { return f(a) }\npbr(albedo=f(1))",
+            "line 1 (called on line 2): f cannot be called here",
+        ),
+        (
+            "fn f(a) { return g(a) }\nfn g(a) { return a }\npbr(albedo=f(1))",
+            "line 1 (called on line 3): g cannot be called here",
+        ),
+        (
+            "fn f(a, b) { return a }\npbr(albedo=f(\n1))",
+            "line 3: f(a, b) takes 2 arguments, not 1",
+        ),
+        (
+            "fn f(a) { b = a }",
+            "line 1: fn f needs a final 'return value'",
+        ),
+        (
+            "\nfn f(a) { return a\npbr(albedo=f(1))",
+            "line 2: fn f has no closing '}'",
+        ),
+        (
+            "fn f(a) { fn g(b) { return b } return a }",
+            "line 1: fn f has no closing '}'",
+        ),
+        (
+            "fn f(a) { return a b = 1 }\npbr(albedo=f(1))",
+            "line 1 (called on line 2): expected '}', got 'b'",
+        ),
+        (
+            "fn f(a) { a = 1 return a }\npbr(albedo=f(1))",
+            "line 1 (called on line 2): 'a' is already defined",
+        ),
+        ("fn f(a, a) { return a }", "line 1: duplicate parameter 'a'"),
+        (
+            "fn f(a) { return a }\nfn f(b) { return b }",
+            "line 2: duplicate function 'f'",
+        ),
+        (
+            "fn layer(a) { return a }",
+            "line 1: 'layer' cannot be a name",
+        ),
+        (
+            "fn scatter(a) { return a }",
+            "line 1: 'scatter' cannot be a function",
+        ),
+        ("fn f(4) { return 1 }", "line 1: '4' cannot be a name"),
+        ("a = 1\na = 2", "line 2: 'a' is already defined"),
+        ("seed = 1\nseed = 2", "line 2: 'seed' cannot be a name"),
+        (
+            "s = surface(albedo=1)\npbr(albedo=s)",
+            "line 2: expected a field, not a surface",
+        ),
+        (
+            "s = surface(albedo=1)\npbr(albedo=noise(s))",
+            "line 2: noise takes fields, not surfaces",
+        ),
+        (
+            "s = surface(albedo=1)\npbr(s * 2)",
+            "line 2: no math with surfaces",
+        ),
+        ("pbr(layer(1, 2, 0.5))", "line 1: expected a surface"),
+    ] {
+        let error = fail(program);
+        assert!(error.starts_with(message), "{program}\n{error}");
+    }
+    // Errors that depend on the position know the call as well.
+    let p = compile("fn inverse(x) {\n return 1 / x }\npbr(albedo=inverse(noise(4) * 0))").unwrap();
+    let error = bake(&p, 16).err().unwrap();
+    assert!(
+        error.starts_with("line 2 (called on line 3): the result is not"),
+        "{error}"
+    );
+}
+#[test]
+fn function_calls_are_bounded() {
+    // Each function calls the one before it twice.
+    let double = |body: &str| {
+        let functions = (1..40).map(|i| {
+            let (a, b) = (format!("f{}(x)", i - 1), format!("f{}(y)", i - 1));
+            format!("fn f{i}(x) {{ y = {a} return {b} }}\n")
+        });
+        let functions = functions.collect::<String>();
+        format!("fn f0(x) {{ return {body} }}\n{functions}pbr(albedo=f39(0.5))")
+    };
+    // Constants add nodes, names alone do not.
+    let error = compile(&double("x * 1")).err().unwrap();
+    assert!(error.contains("limit of 1024 operations"), "{error}");
+    let error = compile(&double("x")).err().unwrap();
+    assert!(error.contains("expand to too much code"), "{error}");
+    // Nesting ends in an error, not in a stack overflow.
+    let deep = |open: &str, close: &str| {
+        let src = format!("pbr(albedo={}1{})", open.repeat(2000), close.repeat(2000));
+        compile(&src).err().unwrap()
+    };
+    for (open, close) in [
+        ("(", ")"),
+        ("-", ""),
+        ("abs(", ")"),
+        ("surface(albedo=", ")"),
+        ("1+(", ")"),
+    ] {
+        assert!(deep(open, close).contains("nested too deep"), "{open}");
+    }
+    let layers = format!("s = surface(albedo=1) pbr({}s", "layer(".repeat(2000));
+    assert!(compile(&layers).err().unwrap().contains("nested too deep"));
+    // The deepest nesting that 1.2.0 accepted.
+    let mask = format!("{}0.5{}", "(".repeat(48), ")".repeat(48));
+    let nested = (0..31).fold(format!("layer(s, s, {mask})"), |s, _| {
+        format!("layer({s}, s, 0.5)")
+    });
+    compile(&format!("s = surface(albedo=1) pbr({nested})")).unwrap();
 }
 #[test]
 fn reference_programs_render() {

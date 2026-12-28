@@ -10,7 +10,8 @@ coat = surface(albedo="#995228", height=h, roughness=0.85)
 pbr(layer(base, coat, smoothstep(0.45, 0.52, h)), strength=0.01)
 ```
 
-Optional seed (u32), then immutable assignments in dependency order, then one pbr.
+Optional seed (u32), then immutable assignments and functions in dependency order, then one
+pbr.
 No semicolons. Use // comments, "#RRGGBB" colors, 0.5 not .5, + - * / and parentheses.
 Scalar fields broadcast to RGB; operators are component-wise and RGB math uses the
 encoded color numbers. Generator counts and settings are literal constants or
@@ -85,6 +86,14 @@ at export.
   other values for some channels. Finish with pbr(s), pbr(s, strength=0.02) or
   pbr(s, opacity=holes). Normals derive from the final height.
 - preset("steel"), preset("rust"), preset("concrete") return surfaces.
+- fn name(a, b) { c = a * b  return c + 1 } defines a function. Arguments and result can be
+  fields, constants or surfaces, so a whole layer is reusable:
+  fn aged(base, amount) { m = fbm(5,5) * amount  return layer(base, preset("rust"), m) }
+  and later pbr(aged(stone, 0.8)). It sees the names above it, not itself, and its nodes count
+  again for each call.
+- include "lib/aging.tex" inserts the definitions in another file, which has no seed or pbr.
+  Paths start at the file they are in (over MCP: at the output root) and stay below it. The
+  exported material.tex contains the included text, so it works alone.
 - noise(scale), fbm(scale, octaves): integer scale 1..4096, octaves 1..10.
 - directional_noise(xCells,yCells): independent counts 1..4096. Try (5,128)
   for brushed metal.

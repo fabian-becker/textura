@@ -1,11 +1,13 @@
 //! Helpers shared by the integration test binaries.
 #![allow(dead_code)]
+use serde_json::{Value, json};
 use std::{
     fs,
-    io::Write,
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Command, Output, Stdio},
-    time::{SystemTime, UNIX_EPOCH},
+    process::{Child, ChildStdin, Command, Output, Stdio},
+    sync::mpsc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// Temporary directory that removes itself when the test ends, even on panic.
@@ -51,4 +53,101 @@ pub fn eval(root: &Path, src: &str, out: &str, args: &[&str]) -> Output {
         .write_all(src.as_bytes())
         .unwrap();
     child.wait_with_output().unwrap()
+}
+
+/// Talks to `textura mcp <root>` over its pipes.
+pub struct Client {
+    child: Child,
+    stdin: ChildStdin,
+    receiver: mpsc::Receiver<String>,
+    id: u64,
+}
+
+impl Client {
+    pub fn start(root: &Path) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_textura"))
+            .arg("mcp")
+            .arg(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                if sender.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        Self {
+            child,
+            stdin,
+            receiver,
+            id: 0,
+        }
+    }
+
+    pub fn exchange(&mut self, method: &str, params: Value) -> Value {
+        let mut msg = json!({"jsonrpc":"2.0","method":method,"params":params});
+        let notify = method.starts_with("notifications/");
+        if !notify {
+            self.id += 1;
+            msg["id"] = json!(self.id);
+        }
+        writeln!(self.stdin, "{msg}").unwrap();
+        self.stdin.flush().unwrap();
+        if notify {
+            return Value::Null;
+        }
+        let line = self
+            .receiver
+            .recv_timeout(Duration::from_secs(15))
+            .unwrap_or_else(|e| panic!("no MCP response to {method}: {e}"));
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(reply["id"], self.id);
+        reply
+    }
+
+    pub fn request(&mut self, method: &str, params: Value) -> Value {
+        let reply = self.exchange(method, params);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+
+    pub fn initialize(&mut self) {
+        let info = self.request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name":"test","version":"1"}
+            }),
+        );
+        assert_eq!(info["serverInfo"]["name"], "textura");
+        assert_eq!(info["serverInfo"]["version"], env!("CARGO_PKG_VERSION"));
+        self.request("notifications/initialized", json!({}));
+        let list = self.request("tools/list", json!({}));
+        assert_eq!(list["tools"].as_array().unwrap().len(), 4);
+    }
+
+    /// Content of a tool result, which must be an error or not as stated.
+    pub fn call(&mut self, name: &str, args: Value, err: bool) -> Value {
+        let result = self.request("tools/call", json!({"name":name,"arguments":args}));
+        assert_eq!(
+            result["isError"].as_bool().unwrap_or(false),
+            err,
+            "{}",
+            result["content"][0]
+        );
+        result["content"].clone()
+    }
+
+    pub fn close(mut self) {
+        drop(self.stdin);
+        assert!(self.child.wait().unwrap().success());
+    }
 }

@@ -1,9 +1,11 @@
 mod export;
+mod files;
 mod glb;
 mod lang;
 #[cfg(feature = "mcp")]
 mod mcp;
 mod render;
+mod source;
 
 use std::{
     env, fs,
@@ -11,10 +13,6 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
-
-/// Largest program source accepted, in bytes. A longer file is rejected rather than
-/// truncated, so a cut-off token can never compile into a different material.
-const MAX_SOURCE_BYTES: usize = 64 * 1024;
 
 fn help() -> String {
     format!(
@@ -24,7 +22,8 @@ fn help() -> String {
                 [--target maps|orm|godot] [--mesh model.glb [--slot material-name]]
   textura example
 
-Use - to read from stdin. Size: {}..{}. Existing directories are never overwritten.",
+Use - to read from stdin. Size: {}..{}. Existing directories are never overwritten.
+Included files are read from the folder of the program, or the current one with -.",
         export::DEFAULT_SIZE,
         export::MIN_SIZE,
         export::MAX_SIZE
@@ -34,7 +33,6 @@ Use - to read from stdin. Size: {}..{}. Existing directories are never overwritt
 /// The preview image and the names of all optional files that were written.
 fn evaluate(
     program: &lang::Program,
-    src: &str,
     size: usize,
     out: Option<&Path>,
     options: export::Options,
@@ -57,7 +55,7 @@ fn evaluate(
     let mut extra = Vec::new();
     if let Some(dir) = out {
         fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        extra = export::save(&maps, src, dir, &preview, bundle)
+        extra = export::save(&maps, &program.source.text, dir, &preview, bundle)
             .map_err(|e| format!("{e}; incomplete output in {}", dir.display()))?;
     }
     Ok((preview, extra))
@@ -120,26 +118,36 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("unexpected argument: {flag}")),
         }
     }
-    let input: Box<dyn Read> = if file == "-" {
-        Box::new(io::stdin())
+    // Files the program names are looked for beside it.
+    let (input, folder): (Box<dyn Read>, _) = if file == "-" {
+        (Box::new(io::stdin()), Path::new("."))
     } else {
-        Box::new(fs::File::open(&file).map_err(|e| format!("{file}: {e}"))?)
+        let folder = Path::new(&file).parent().unwrap_or(Path::new(""));
+        let input = fs::File::open(&file).map_err(|e| format!("{file}: {e}"))?;
+        (Box::new(input), folder)
+    };
+    let folder = if folder.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        folder
     };
     let mut src = String::new();
+    // A longer program is rejected rather than truncated, so a cut-off token can never compile
+    // into a different material.
     input
-        .take(MAX_SOURCE_BYTES as u64 + 1)
+        .take(source::MAX_BYTES as u64 + 1)
         .read_to_string(&mut src)
         .map_err(|e| e.to_string())?;
-    if src.len() > MAX_SOURCE_BYTES {
-        return Err(format!("source exceeds {MAX_SOURCE_BYTES} bytes"));
+    if src.len() > source::MAX_BYTES {
+        return Err(format!("source exceeds {} bytes", source::MAX_BYTES));
     }
-    let program = lang::compile(&src)?;
+    let program = lang::compile(&src, &files::Folder::new(folder))?;
     if command == "check" {
         println!("OK: {} nodes, seed {}", program.nodes.len(), program.seed);
         return Ok(());
     }
     let out = out.ok_or("eval requires --out <new-directory>")?;
-    evaluate(&program, &src, size, Some(&out), options)?;
+    evaluate(&program, size, Some(&out), options)?;
     println!(
         "OK: {size}x{size}, seed {}, preview: {}",
         program.seed,

@@ -2,6 +2,7 @@
 use crate::{
     evaluate,
     export::{self, Options, Target},
+    files::Folder,
     lang,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -28,7 +29,8 @@ type Reply = Result<Vec<ContentBlock>, String>;
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Eval {
-    /// Complete Textura program. Replaces the active source on success.
+    /// Complete Textura program. Replaces the active source on success. Included files are
+    /// read from the configured output root.
     code: String,
     /// Square map resolution, 16..4096. Defaults to 256.
     size: Option<usize>,
@@ -186,8 +188,8 @@ fn render(
     } else {
         None
     };
-    let program = lang::compile(src)?;
-    let (image, extra) = evaluate(&program, src, size, destination.as_deref(), options)?;
+    let program = lang::compile(src, &Folder::new(root))?;
+    let (image, extra) = evaluate(&program, size, destination.as_deref(), options)?;
     let location = destination.map_or_else(
         || "preview only".into(),
         |dir| {

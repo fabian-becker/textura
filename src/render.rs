@@ -195,10 +195,10 @@ impl Program {
                 Op::At(x, y) => [values[x][0] + 0.5, values[y][0] + 0.5, 0.0].map(wrap),
             };
             if !val.iter().all(|n| n.is_finite()) {
-                return Err(format!(
-                    "line {}: the result is not a finite number at u={u}, v={v}; divide by max(x, 0.001) where x can be 0",
-                    self.lines[i]
-                ));
+                let message = format!(
+                    "the result is not a finite number at u={u}, v={v}; divide by max(x, 0.001) where x can be 0"
+                );
+                return Err(self.error(i, &message));
             }
             values[i] = val;
         }
@@ -308,14 +308,21 @@ struct Budget {
     bytes: usize,
 }
 impl Budget {
-    fn spend(&mut self, line: usize, inputs: usize, bytes: usize) -> Result<(), String> {
+    fn spend(
+        &mut self,
+        program: &Program,
+        node: usize,
+        inputs: usize,
+        bytes: usize,
+    ) -> Result<(), String> {
         self.inputs += inputs;
         self.bytes += bytes;
         if self.inputs > MAX_FILTER_INPUTS || self.bytes > MAX_RASTER_BYTES {
-            return Err(format!(
-                "line {line}: filters and scattered pieces exceed {MAX_FILTER_INPUTS} fields or {} MiB; use fewer of them or lower the resolution",
+            let message = format!(
+                "filters and scattered pieces exceed {MAX_FILTER_INPUTS} fields or {} MiB; use fewer of them or lower the resolution",
                 MAX_RASTER_BYTES / (1024 * 1024)
-            ));
+            );
+            return Err(program.error(node, &message));
         }
         Ok(())
     }
@@ -332,28 +339,29 @@ fn prepare(
     let mut ready = Ready::new(program);
     let steps = program.plan(roots, &ready);
     // Refuse what is too large before spending time on the first raster.
+    // Each field to keep, and the first filter that needs it.
     let mut kept = std::collections::BTreeMap::new();
     let mut calls = std::collections::BTreeSet::new();
-    for step in &steps {
-        let line = program.lines[step.node];
-        match program.nodes[step.node] {
+    for &Step { node, .. } in &steps {
+        match program.nodes[node] {
             Op::Filter(src, filter) => {
-                kept.entry(src).or_insert(line);
+                kept.entry(src).or_insert(node);
                 if let Filter::SlopeBlur(guide, _) = filter {
-                    kept.entry(guide).or_insert(line);
+                    kept.entry(guide).or_insert(node);
                 }
             }
             Op::Transform(..) => {
-                kept.entry(step.node).or_insert(line);
+                kept.entry(node).or_insert(node);
             }
             Op::Scatter(k) if calls.insert(k) => {
-                budget.spend(line, 0, Layout::bytes(&program.scatters[k], size))?;
+                let bytes = Layout::bytes(&program.scatters[k], size);
+                budget.spend(program, node, 0, bytes)?;
             }
             _ => {}
         }
     }
-    for line in kept.values() {
-        budget.spend(*line, 1, size * size * size_of::<f32>())?;
+    for filter in kept.values() {
+        budget.spend(program, *filter, 1, size * size * size_of::<f32>())?;
     }
     for Step { node, .. } in steps {
         if let Op::Scatter(k) = program.nodes[node]
