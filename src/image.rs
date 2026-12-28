@@ -122,10 +122,12 @@ impl Image {
             return false;
         }
         // The edge may be a hard line of a pattern. Then such lines divide the image evenly, as
-        // between patches of random colors, or the two lines at the edge also meet inside.
+        // between patches of random colors, or the two lines at the edge also meet inside. Among
+        // many hard lines similar ones will do, as between bricks that are no two alike.
         let hard = |i: usize| 2 * steps[i] >= steps[0];
         let even = |n: usize| lines.is_multiple_of(n) && (1..n).all(|k| hard(k * lines / n));
-        let near = 0.4 * mean(steps[0]) + 0.004;
+        let many = (1..lines).filter(|&i| hard(i)).count() >= 7;
+        let near = if many { 0.4 } else { 0.15 } * mean(steps[0]);
         let same = |i, j| mean((0..length).map(|k| difference(i, j, k)).sum()) <= near;
         let meet = |i| same(i - 1, last) && same(i, 0) || same(i - 1, 0) && same(i, last);
         !(3..=lines / 8).any(even) && !(1..lines).any(|i| hard(i) && meet(i))
@@ -429,25 +431,44 @@ pub mod tests {
             found += cut.seam().is_some() as usize;
         }
         assert!(found >= 19, "{found} of 20");
-        // One hard line inside does not excuse the edges.
-        let gradient = |x: usize, _| {
-            if x / 2 == 32 {
-                1.0
-            } else {
-                0.2 + x as f32 / 230.0
-            }
+        // So do five shaded tiles that are no two alike, cut along their joints.
+        let tiles = |x: usize, y: usize| {
+            let ((i, x), (j, y)) = [x, y]
+                .map(|t| (t % 256 * 5 / 256, t % 256 * 5 % 256))
+                .into();
+            let shade = 0.25 * (x + y) as f32 / 512.0;
+            let joint = x < 15 || y < 15;
+            [0.35 + 0.4 * random(i, j) + shade, 0.1][joint as usize]
         };
-        let edges = picture((128, 128), &gradient).seam();
-        assert_eq!(edges, Some("left and right edges"));
+        for cut in (0..256).filter(|x| x * 5 % 256 < 20) {
+            let whole = picture((256, 256), &|x, y| tiles(x + cut, y + cut));
+            assert_eq!(whole.seam(), None, "{cut}");
+        }
+        // One hard line inside does not excuse the edges, wherever it is.
+        for line in 2..62 {
+            let gradient = |x: usize, _| {
+                if x / 2 == line {
+                    1.0
+                } else {
+                    (60.0 + 140.0 * x as f32 / 127.0) / 255.0
+                }
+            };
+            let edges = picture((128, 128), &gradient).seam();
+            assert_eq!(edges, Some("left and right edges"), "{line}");
+        }
         // Art of few hard lines tiles, also with one of them at its edge.
         let line = |x: usize, y: usize, every: usize, wide: usize| {
             [0.9, 0.1][(x % every < wide || y % every < wide) as usize]
         };
-        let art: [(&str, Texel); 7] = [
+        let art: [(&str, Texel); 8] = [
             ("one thin line", Box::new(move |x, y| line(x, y, 128, 1))),
             (
                 "a frame",
                 Box::new(move |x, y| line(x, y, 128, 5) + 0.04 * random(x, y)),
+            ),
+            (
+                "a grainy frame",
+                Box::new(move |x, y| 0.7 * line(x, y, 128, 5) + 0.16 * random(x, y)),
             ),
             ("a lattice", Box::new(move |x, y| line(x, y, 32, 2))),
             (
