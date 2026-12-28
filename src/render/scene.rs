@@ -121,13 +121,12 @@ fn fit(node: &mut Op, sides: Sides, program: &Program) -> Sides {
         Op::Hexagons(counts, ..) => *counts = hexagons(counts[0], sides),
         Op::Herringbone(counts, ..) => *counts = squares(counts[0], sides),
         Op::Image(k, copies) => {
-            // Once over a square, and otherwise as often as keeps the proportions.
+            // Once over a square, and otherwise as often as keeps the proportions: how many are
+            // as long as the tile if each is as high, or the other way around.
             let image = &program.images[*k];
-            let shape = image.width as f32 / image.height as f32;
-            if a > b {
-                copies[0] = along(1, a / b / shape);
-            } else if b > a {
-                copies[1] = along(1, b / a * shape);
+            let fit = a / b * image.height as f32 / image.width as f32;
+            if a != b {
+                *copies = [along(1, fit), along(1, 1.0 / fit)];
             }
         }
         // Quarter turns fit the same tile or a lying one, others need a square.
