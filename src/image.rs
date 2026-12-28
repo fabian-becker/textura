@@ -239,11 +239,19 @@ pub mod tests {
         writer.finish().unwrap();
         bytes
     }
-    /// A square PNG with the given texels.
-    pub fn draw(n: usize, texel: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
-        let data: Vec<u8> = (0..n * n).flat_map(|i| texel(i % n, i / n)).collect();
-        let size = (n as u32, n as u32);
+    /// A PNG with the given texels.
+    pub fn draw_on(
+        (width, height): (usize, usize),
+        texel: impl Fn(usize, usize) -> [u8; 4],
+    ) -> Vec<u8> {
+        let texels = (0..width * height).flat_map(|i| texel(i % width, i / width));
+        let data: Vec<u8> = texels.collect();
+        let size = (width as u32, height as u32);
         encode(size, ColorType::Rgba, BitDepth::Eight, None, &data)
+    }
+    /// A square one.
+    pub fn draw(n: usize, texel: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
+        draw_on((n, n), texel)
     }
     fn decode(bytes: &[u8]) -> Result<Image, String> {
         Image::decode(bytes, &[])

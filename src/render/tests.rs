@@ -1,10 +1,14 @@
 use super::*;
-use crate::image::tests::draw;
+use crate::image::tests::{draw, draw_on};
 use crate::lang::{self, Alpha, Part, Transform};
 use crate::source::Files;
 /// Compile a program that needs no files.
 fn compile(src: &str) -> Result<Program, String> {
     lang::compile(src, &())
+}
+/// Square maps.
+fn bake(program: &Program, size: usize) -> Result<Maps, String> {
+    super::bake(program, size, size)
 }
 #[test]
 fn recipe_periodicity() {
@@ -16,8 +20,9 @@ fn recipe_periodicity() {
         include_str!("../../examples/paint.tex"),
     ] {
         let program = compile(src).unwrap();
-        let mut state = State::new(&program);
-        let ready = Ready::new(&program);
+        let scene = Scene::new(&program, 64, 64);
+        let mut state = State::new(&scene);
+        let ready = Ready::new(&scene);
         let steps: Vec<_> = (0..program.nodes.len())
             .map(|node| Step {
                 node,
@@ -27,9 +32,7 @@ fn recipe_periodicity() {
         for i in 0..64 {
             let u = (i as f32 + 0.5) / 64.0;
             let mut sample = |x, y| {
-                program
-                    .sample((x, y), 0, &steps, &ready, &mut state)
-                    .unwrap();
+                scene.sample((x, y), 0, &steps, &ready, &mut state).unwrap();
                 program.pixel(&state.values)
             };
             assert_eq!(sample(u, 0.375), sample(u - 1.0, 1.375));
@@ -51,41 +54,56 @@ fn flat_filters_are_neutral() {
             .all(|p| p.ao == 255 && p.height == 16384 && p.albedo == [128; 3])
     );
 }
+/// A field with rows of `width` values, and as many pixels per unit as its shorter side has.
+fn field(width: usize, data: Vec<f32>) -> Field {
+    let height = data.len() / width;
+    Field {
+        width,
+        height,
+        unit: width.min(height),
+        data,
+    }
+}
 #[test]
 fn relief_wraps_and_shades_valleys_not_peaks() {
-    let mut f = Field {
-        size: 16,
-        data: vec![1.0; 256],
-    };
-    f.data[0] = 0.0;
+    // The radius is one pixel, also on longer maps.
     let r = 1.0 / 16.0;
-    let value = |i, filter| f.filter(i, filter, &[]);
-    for i in [1, 15, 16, 240] {
-        assert_eq!(value(i, Filter::Erode(r)), 0.0);
-        assert!(value(i, Filter::Curvature(r)) > 0.5);
-        assert_eq!(value(i, Filter::Occlusion(r, 0.1)), 1.0);
+    for (width, height) in [(16, 16), (40, 16), (16, 24)] {
+        let mut f = field(width, vec![1.0; width * height]);
+        f.data[0] = 0.0;
+        let value = |i, filter| f.filter(i, filter, &[]);
+        for i in [1, width - 1, width, width * (height - 1)] {
+            assert_eq!(value(i, Filter::Erode(r)), 0.0);
+            assert!(value(i, Filter::Curvature(r)) > 0.5);
+            assert_eq!(value(i, Filter::Occlusion(r, 0.1)), 1.0);
+        }
+        for i in [2, width * 2, width - 2, width * (height - 2)] {
+            assert_eq!(value(i, Filter::Erode(r)), 1.0);
+        }
+        assert!(value(0, Filter::Curvature(r)) < 0.5);
+        assert!(value(0, Filter::Occlusion(r, 0.1)) < 0.5);
+        assert_eq!(value(0, Filter::Occlusion(r, 0.0)), 1.0);
     }
-    assert!(value(0, Filter::Curvature(r)) < 0.5);
-    assert!(value(0, Filter::Occlusion(r, 0.1)) < 0.5);
-    assert_eq!(value(0, Filter::Occlusion(r, 0.0)), 1.0);
 }
 /// A field that is 1 at the given pixels and 0 elsewhere.
-fn dots(size: usize, set: &[(usize, usize)]) -> Field {
-    let mut data = vec![0.0; size * size];
-    set.iter().for_each(|(x, y)| data[y * size + x] = 1.0);
-    Field { size, data }
+fn dots((width, height): (usize, usize), set: &[(usize, usize)]) -> Field {
+    let mut data = vec![0.0; width * height];
+    set.iter().for_each(|(x, y)| data[y * width + x] = 1.0);
+    field(width, data)
 }
 #[test]
 fn blur_spreads_evenly_and_wraps() {
-    for size in [32, 45] {
+    for (width, height) in [(32, 32), (45, 45), (50, 32), (32, 81)] {
         // A light in the corner reaches the same way over all edges.
-        let blurred = dots(size, &[(0, 0)]).transform(Transform::Blur(0.25)).data;
-        let at = |x: usize, y: usize| blurred[y % size * size + x % size];
+        let light = dots((width, height), &[(0, 0)]);
+        let blurred = light.transform(Transform::Blur(0.25)).data;
+        let at = |x: usize, y: usize| blurred[y % height * width + x % width];
         assert!((blurred.iter().sum::<f32>() - 1.0).abs() < 0.0001);
+        let size = width.min(height);
         let radius = size as f32 * 0.25;
         for k in 1..size / 2 {
             let value = at(k, 0);
-            for other in [at(size - k, 0), at(0, k), at(0, size - k)] {
+            for other in [at(width - k, 0), at(0, k), at(0, height - k)] {
                 assert!((value - other).abs() < 1e-6, "{k}");
             }
             // It fades out and ends at the radius.
@@ -94,12 +112,10 @@ fn blur_spreads_evenly_and_wraps() {
         }
     }
     // What is below one pixel changes little, a flat field nothing.
-    let small = dots(32, &[(5, 5)]).transform(Transform::Blur(0.001)).data;
+    let small = dots((32, 32), &[(5, 5)]);
+    let small = small.transform(Transform::Blur(0.001)).data;
     assert!(small[5 * 32 + 5] > 0.85);
-    let flat = Field {
-        size: 32,
-        data: vec![0.3; 32 * 32],
-    };
+    let flat = field(32, vec![0.3; 32 * 32]);
     let flat = flat.transform(Transform::Blur(0.2)).data;
     assert!(flat.iter().all(|&x| x == 0.3));
 }
@@ -107,28 +123,36 @@ fn blur_spreads_evenly_and_wraps() {
 fn distance_is_exact_and_wraps() {
     // Single pixels far apart, compared with a search through all of them.
     let set = [(1, 1), (30, 4), (15, 20), (4, 29), (22, 13)];
-    for size in [32, 45] {
-        let found = dots(size, &set).transform(Transform::Distance).data;
-        for (i, &found) in found.iter().enumerate() {
-            let (x, y) = (i % size, i / size);
-            let axis = |a: usize, b: usize| a.abs_diff(b).min(size - a.abs_diff(b)) as f32;
+    for (width, height) in [(32, 32), (45, 45), (70, 32), (31, 99)] {
+        let found = dots((width, height), &set).transform(Transform::Distance);
+        let short = width.min(height) as f32;
+        for (i, &found) in found.data.iter().enumerate() {
+            let (x, y) = (i % width, i / width);
+            let axis = |a: usize, b: usize, side: usize| {
+                let way = a.abs_diff(b);
+                way.min(side - way) as f32
+            };
             // The outline crosses rows and columns half a pixel beside a single set one.
             let less = |d: f32| (d - 0.5).max(0.0);
             let expected = set
                 .iter()
-                .map(|p| (axis(x, p.0), axis(y, p.1)))
+                .map(|p| (axis(x, p.0, width), axis(y, p.1, height)))
                 .map(|(a, b)| less(a).hypot(b).min(a.hypot(less(b))))
                 .fold(f32::INFINITY, f32::min);
-            assert!((found * size as f32 - expected).abs() < 0.0001, "{x} {y}");
+            assert!((found * short - expected).abs() < 0.0001, "{x} {y}");
         }
     }
-    let empty = dots(16, &[]).transform(Transform::Distance).data;
-    assert!(empty.iter().all(|&d| d == 1.0));
+    // Where there is nothing, it is the longer side.
+    for (shape, far) in [((16, 16), 1.0), ((48, 16), 3.0), ((16, 24), 1.5)] {
+        let empty = dots(shape, &[]).transform(Transform::Distance).data;
+        assert!(empty.iter().all(|&d| d == far));
+    }
     // Smooth fields place the outline between the pixels.
     let field = |src: &str| {
         let p = compile(&format!("pbr(albedo=0,height={src})")).unwrap();
-        let ready = prepare(&p, 128, &[p.height], &mut Budget::default()).unwrap();
-        raster(&p, 128, &ready, &[p.height], |values| values[p.height][0]).unwrap()
+        let scene = Scene::new(&p, 128, 128);
+        let ready = prepare(&scene, &[p.height], &mut Budget::default()).unwrap();
+        raster(&scene, &ready, &[p.height], |values| values[p.height][0]).unwrap()
     };
     let around = field("distance(disc(0.21,0.02))");
     let within = field("distance(1-disc(0.21,0.02))");
@@ -163,21 +187,12 @@ fn transforms_work_with_other_nodes() {
 }
 #[test]
 fn guide_controls_slope_blur() {
-    let mut input = Field {
-        size: 16,
-        data: vec![0.0; 256],
-    };
+    let mut input = field(16, vec![0.0; 256]);
     input.data[15] = 1.0;
-    let flat = Field {
-        size: 16,
-        data: vec![0.0; 256],
-    };
+    let flat = field(16, vec![0.0; 256]);
     let blur = Filter::SlopeBlur(0, 1.0 / 16.0);
     assert_eq!(input.filter(0, blur, &[Some(flat)]), 0.0);
-    let mut guide = Field {
-        size: 16,
-        data: vec![0.0; 256],
-    };
+    let mut guide = field(16, vec![0.0; 256]);
     guide.data[15] = 1.0;
     assert!((input.filter(0, blur, &[Some(guide)]) - 0.5).abs() < 0.0001);
 }
@@ -195,13 +210,14 @@ fn seeded_wear_and_presets() {
         assert!(a.has_ao && a.pixels.iter().any(|p| p.ao < 250));
     }
     let p = compile("pbr(albedo=scratches(5,0.15,32),height=directional_noise(2,32))").unwrap();
-    let mut state = State::new(&p);
-    let ready = Ready::new(&p);
-    let steps = p.plan(&[p.albedo, p.height], &ready);
+    let scene = Scene::new(&p, 64, 64);
+    let mut state = State::new(&scene);
+    let ready = Ready::new(&scene);
+    let steps = scene.plan(&[p.albedo, p.height], &ready);
     for i in 0..64 {
         let t = i as f32 / 64.0;
         let mut sample = |uv| {
-            p.sample(uv, 0, &steps, &ready, &mut state).unwrap();
+            scene.sample(uv, 0, &steps, &ready, &mut state).unwrap();
             p.pixel(&state.values)
         };
         assert_eq!(sample((t, 0.25)), sample((t - 1.0, 1.25)));
@@ -340,7 +356,7 @@ fn cells_are_continuous_across_both_seams() {
         for i in 0..64 {
             let v = i as f32 / 64.0;
             let sample = |x, y| {
-                let (edge, unit) = cells(x, y, 9, 47);
+                let (edge, unit) = cells(x, y, [9, 9], 47);
                 part.map_or(edge, |part| unit[part as usize])
             };
             assert!((sample(0.0, v) - sample(0.999999, v)).abs() < 0.00005);
@@ -359,11 +375,15 @@ fn masks_and_component_math() {
 
 #[test]
 fn wraps_normal_neighbors() {
-    let mut m = bake(&compile("pbr(albedo=1, strength=0.5)").unwrap(), 4).unwrap();
-    assert_eq!(m.normal(0), [0.0, 0.0, 1.0]);
-    m.pixels[3].height = 65535;
-    m.pixels[12].height = 65535;
-    assert_eq!(m.normal(0), unit([1.0, -1.0, 1.0]));
+    let p = compile("pbr(albedo=1, strength=0.5)").unwrap();
+    for (width, height) in [(4, 4), (8, 4), (4, 12)] {
+        let mut m = super::bake(&p, width, height).unwrap();
+        assert_eq!(m.normal(0), [0.0, 0.0, 1.0]);
+        // The same rise over one pixel is as steep to the side as it is up and down.
+        m.pixels[width - 1].height = 65535;
+        m.pixels[width * (height - 1)].height = 65535;
+        assert_eq!(m.normal(0), unit([1.0, -1.0, 1.0]));
+    }
 }
 #[test]
 fn arithmetic_and_types() {
@@ -394,13 +414,20 @@ fn arithmetic_and_types() {
 
 /// `field` as height, ready to be read at any UV without baking.
 fn probe(field: &str) -> impl Fn((f32, f32)) -> f32 + use<> {
+    probe_on((128, 128), field)
+}
+/// The same on a map of another shape.
+fn probe_on((width, height): (usize, usize), field: &str) -> impl Fn((f32, f32)) -> f32 + use<> {
     let src = format!("seed=3 pbr(albedo=0, height={field})");
     let p = compile(&src).unwrap_or_else(|e| panic!("{field}: {e}"));
-    let ready = prepare(&p, 128, &[p.height], &mut Budget::default()).unwrap();
-    let steps = p.plan(&[p.height], &ready);
+    // The scene keeps a reference to it.
+    let p: &'static Program = Box::leak(Box::new(p));
+    let scene = Scene::new(p, width, height);
+    let ready = prepare(&scene, &[p.height], &mut Budget::default()).unwrap();
+    let steps = scene.plan(&[p.height], &ready);
     move |uv| {
-        let mut state = State::new(&p);
-        p.sample(uv, 0, &steps, &ready, &mut state).unwrap();
+        let mut state = State::new(&scene);
+        scene.sample(uv, 0, &steps, &ready, &mut state).unwrap();
         state.values[p.height][0]
     }
 }
@@ -418,7 +445,7 @@ const GENERATORS: [&str; 22] = [
     "hexagons(5,0.1,0.2)",
     "hexagons(7)",
     "herringbone(1,3,0.1,0.2)",
-    "abs(bricks(6,3,0.05,0.1).x)",
+    "bricks(6,3,0.05,0.1).x*bricks(6,3,0.05,0.1)",
     "cos(atan2(grid(2,2).y,grid(2,2).x)*3)*(0.5-max(abs(grid(2,2).x),abs(grid(2,2).y)))",
     "voronoi(5)",
     "voronoi(5,0.01,0.02).distance",
@@ -445,6 +472,237 @@ fn moved_fields_stay_seamless() {
                 assert!(gap < 0.002, "{moved} at {a:?}: {gap}");
             }
         }
+    }
+}
+#[test]
+fn longer_maps_are_seamless() {
+    // Also shapes for which most counts have to be rounded.
+    for shape in [(256, 128), (128, 192), (213, 128), (128, 511)] {
+        for f in GENERATORS {
+            for moved in [
+                f.to_string(),
+                format!("warp({f}, noise(3)*0.1, 0.3-fbm(2,2)*0.2)"),
+                format!("rotate({f}, 0, -1)"),
+                format!("rotate({f}, 2, -1)"),
+                format!("at({f}, noise(2), sin(grid(0,0).y*2*pi))"),
+            ] {
+                let value = probe_on(shape, &moved);
+                for (a, b) in edges(16) {
+                    let gap = (value(a) - value(b)).abs();
+                    assert!(gap < 0.003, "{moved} on {shape:?} at {a:?}: {gap}");
+                }
+            }
+        }
+    }
+}
+#[test]
+fn longer_maps_show_more_of_the_same() {
+    // Pieces in one half of each square.
+    let scatter = "scatter(box(1,1,0.01),4,jitter=0,turn=0,chance=threshold(0,grid(1,1).x))";
+    for field in [
+        "bricks(6,3,0.05,0.1)",
+        "bricks(2,3,0.1,0.1).y+0.5",
+        "grid(3,5,0.1,0.2)",
+        "hexagons(5,0.1,0.2)",
+        "hexagons(7).x+0.5",
+        "herringbone(1,3,0.1,0.2)",
+        "herringbone(2,2).x+0.5",
+        "dots(4,3,0.4,0.2)",
+        "checker(4,2)",
+        "wave(2,-3,0.1)",
+        "warp(dots(2,2,0.4,0.2),dots(1,1,0.4,0.3)*0.1,0.2)",
+        "rotate(grid(4,3,0.1,0.2),0,1)",
+        "rotate(bricks(4,3,0.1,0.2),1,2)",
+        "rotate(rotate(hexagons(5,0.1,0.2),1,1),0,-1)",
+        "at(disc(0.4,0.2),grid(3,3).x,grid(3,3).y)",
+        "at(rotate(grid(2,2),1,1),grid(3,3).x,grid(3,3).y)",
+        "scatter(polygon(3,0.5,0.4),3,jitter=0,turn=20,size=1.3,stack=0)",
+        "s.mask",
+        "rotate(s.mask,0,1)",
+        // The same call on two tiles of different shape.
+        "s.mask*0.5+rotate(s.mask,0,1)*0.5",
+        "scatter(disc(0.5,0.1),4,jitter=0,turn=0,stack=0,chance=threshold(0.2,blur(checker(2,2),0.1)))",
+        "erode(dots(4,3,0.4,0.2),0.05)",
+        "slope_blur(checker(2,2),dots(2,2,0.4,0.3),0.1)",
+        "curvature(dots(4,3,0.4,0.2),0.05)",
+        "occlusion(grid(3,2),0.06,0.5)",
+        "blur(grid(3,2,0.2,0.1),0.1)",
+        "distance(dots(3,2,0.3,0.1))",
+    ] {
+        let p = compile(&format!(
+            "s={scatter} pbr(albedo=0,height=0.1+0.8*({field}))"
+        ));
+        let p = p.unwrap_or_else(|e| panic!("{field}: {e}"));
+        let square = bake(&p, 64).unwrap().pixels;
+        for (width, height) in [(128, 64), (64, 192)] {
+            let maps = super::bake(&p, width, height).unwrap();
+            for (i, pixel) in maps.pixels.iter().enumerate() {
+                let (x, y) = (i % width % 64, i / width % 64);
+                let gap = pixel.height.abs_diff(square[y * 64 + x].height);
+                assert!(gap < 60, "{field} on {width}x{height} at {x} {y}: {gap}");
+            }
+        }
+    }
+}
+#[test]
+fn nothing_is_stretched() {
+    for shape in [(192, 128), (128, 171), (640, 128), (128, 2048), (150, 128)] {
+        let short = shape.0.min(shape.1) as f32;
+        let sides = (shape.0 as f32 / short, shape.1 as f32 / short);
+        // How far from the middle a field falls below 0.5, in units of the shorter side.
+        let reach = |field: &str, degrees: f32| {
+            let value = probe_on(shape, field);
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            let far = |k: i32| k as f32 * 0.0005;
+            let place = |r: f32| (0.5 + r * cos / sides.0, 0.5 + r * sin / sides.1);
+            far((0..).find(|&k| value(place(far(k))) < 0.5).unwrap())
+        };
+        let [a, b] = [sides.0, sides.1];
+        for round in [
+            "disc(0.3,0.01)".to_string(),
+            // The same drawn with the coordinates of the map.
+            format!("at(disc(0.3,0.01),grid(0,0).x*{a},grid(0,0).y*{b})"),
+        ] {
+            for degrees in [0.0, 30.0, 45.0, 90.0, 180.0, 290.0] {
+                let r = reach(&round, degrees);
+                assert!((r - 0.295).abs() < 0.001, "{round} on {shape:?}: {r}");
+            }
+        }
+        // Offsets are in units of the shorter side as well.
+        let offset = "at(X,grid(0,0).x*A+0.2,grid(0,0).y*B-0.3)";
+        let offset = offset
+            .replace('A', &a.to_string())
+            .replace('B', &b.to_string());
+        for (moved, still) in [
+            (
+                "warp(X,0.2,-0.3)".replace('X', "disc(0.3,0.1)"),
+                offset.replace('X', "disc(0.3,0.1)"),
+            ),
+            (
+                "voronoi(4,0.2,-0.3)".into(),
+                "warp(voronoi(4),0.2,-0.3)".into(),
+            ),
+        ] {
+            let [moved_at, still_at] = [&moved, &still].map(|field| probe_on(shape, field));
+            for (x, y) in points(40) {
+                // Not past the edge of the longer map, where the disc is not repeated.
+                let uv = (0.5 + (x - 0.7) * 0.5 / a, 0.5 + (y - 0.2) * 0.5 / b);
+                let gap = (moved_at(uv) - still_at(uv)).abs();
+                assert!(gap < 0.001, "{moved} on {shape:?} at {uv:?}: {gap}");
+            }
+        }
+        // A turned pattern keeps its scale. Diagonal moves count double along (1, 1).
+        let x = probe_on(shape, "rotate(grid(60,60),1,1).x");
+        let moves = points(60).map(|(u, v)| x((u + 0.001 / a, v + 0.001 / b)) - x((u, v)));
+        // Where no edge lies between the two points.
+        let moves: Vec<_> = moves.filter(|way| *way > 0.0).collect();
+        assert!(moves.len() > 40, "{shape:?}");
+        assert!(
+            moves.iter().all(|way| (way - 0.12).abs() < 0.006),
+            "{shape:?}: {moves:?}"
+        );
+        // Pieces know their coordinates, in cells of the shorter side.
+        let piece = |part: &str| {
+            let options = "jitter=0,turn=0,size=0.9";
+            probe_on(shape, &format!("scatter(box(1,1,0.01),5,{options}).{part}"))
+        };
+        let (x, y, middle) = (piece("x"), piece("y"), (0.5, 0.5));
+        let (dx, dy) = (0.01 / sides.0, 0.01 / sides.1);
+        if piece("mask")(middle) == 1.0 && piece("mask")((0.5 + dx, 0.5 + dy)) == 1.0 {
+            let right = x((0.5 + dx, 0.5)) - x(middle);
+            let down = y((0.5, 0.5 + dy)) - y(middle);
+            assert!((right * 0.9 - 0.05).abs() < 0.0001, "{shape:?}: {right}");
+            assert!((down * 0.9 - 0.05).abs() < 0.0001, "{shape:?}: {down}");
+        }
+        // Gaps and bevels are as wide on upright edges as on lying ones, also where the counts
+        // had to be rounded.
+        for pattern in ["grid(3,3,0.2,0.1)", "bricks(4,2,0.2,0.1)"] {
+            let p = compile(&format!("pbr(albedo=0,height={pattern})")).unwrap();
+            let scene = Scene::new(&p, shape.0, shape.1);
+            let (columns, rows) = match scene.nodes[p.height] {
+                Op::Grid(columns, rows, ..) => (columns, rows),
+                Op::Bricks(rows, columns, ..) => (columns, rows),
+                _ => panic!("no pattern"),
+            };
+            let value = probe_on(shape, pattern);
+            let first = |place: &dyn Fn(f32) -> (f32, f32)| {
+                let k = (0..).find(|&k| value(place(k as f32 * 0.0002)) >= 0.5);
+                k.unwrap() as f32 * 0.0002
+            };
+            let half = (0.5 / columns as f32, 0.5 / rows as f32);
+            let upright = first(&|d| (d / sides.0, half.1));
+            let lying = first(&|d| (half.0, d / sides.1));
+            assert!(
+                (upright - lying).abs() < 0.0005,
+                "{pattern}: {upright} {lying}"
+            );
+        }
+        // Patterns that alternate need an even number to tile.
+        for n in (2..60).step_by(2) {
+            let src = format!("pbr(albedo=checker({n},{n}),height=bricks({n},3,0,0.1))");
+            let p = compile(&src).unwrap();
+            let scene = Scene::new(&p, shape.0, shape.1);
+            let counts = match (scene.nodes[p.albedo], scene.nodes[p.height]) {
+                (Op::Checker(columns, rows), Op::Bricks(courses, ..)) => [columns, rows, courses],
+                _ => panic!("{src}"),
+            };
+            assert!(counts.iter().all(|k| k % 2 == 0), "{shape:?}: {counts:?}");
+        }
+        // Regular shapes stay regular, and tile.
+        let counts = |pattern: &str| {
+            let p = compile(&format!("pbr(albedo=0,height={pattern})")).unwrap();
+            match Scene::new(&p, shape.0, shape.1).nodes[p.height] {
+                Op::Hexagons([columns, rows], ..) if rows % 2 == 0 => {
+                    (columns, rows as f32 * 0.75f32.sqrt())
+                }
+                Op::Herringbone([columns, rows], ..) => (columns, rows as f32),
+                _ => panic!("{pattern}"),
+            }
+        };
+        for n in 1..60 {
+            for pattern in [format!("hexagons({n})"), format!("herringbone({n},3)")] {
+                let (columns, rows) = counts(&pattern);
+                let (width, height) = (sides.0 / columns as f32, sides.1 / rows);
+                assert!(
+                    (width / height - 1.0).abs() < 0.04,
+                    "{pattern} on {shape:?}"
+                );
+                // About as large as asked for, once there are enough of them.
+                assert!(
+                    n < 13 || (width * n as f32 - 1.0).abs() < 0.12,
+                    "{pattern} on {shape:?}"
+                );
+            }
+        }
+    }
+}
+#[test]
+fn zero_counts_span_the_whole_map() {
+    // On a square it is the same as one tile.
+    let show = |g: &str| {
+        let src = format!("g={g} pbr(albedo=g.id,height=g,roughness=g.x+0.5,metallic=g.y+0.5)");
+        bake(&compile(&src).unwrap(), 32).unwrap().pixels
+    };
+    assert_eq!(show("grid(0,0)"), show("grid(1,1)"));
+    assert_eq!(show("grid(0,3,0.1,0.1)"), show("grid(1,3,0.1,0.1)"));
+    for (shape, field, value) in [
+        ((256, 64), "grid(0,0).x", -0.4),
+        ((256, 64), "grid(0,0).y", 0.3),
+        ((256, 64), "grid(1,1).x", -0.1),
+        ((64, 256), "grid(0,0).y", 0.3),
+        ((64, 256), "grid(3,0).y", 0.3),
+        // Bands along the longer side.
+        ((256, 64), "grid(0,4).y", -0.3),
+        ((256, 64), "grid(0,4).x", -0.4),
+        // Within a stamp or a turned field, it is the tile of these.
+        ((256, 64), "at(grid(0,0).x,0.2,0.1)", 0.2),
+        ((256, 64), "rotate(grid(0,0),0,1).x", 0.3),
+    ] {
+        let found = probe_on(shape, field)((0.1, 0.8));
+        assert!(
+            (found - value).abs() < 0.0001,
+            "{field} on {shape:?}: {found}"
+        );
     }
 }
 #[test]
@@ -838,7 +1096,7 @@ fn areas(pattern: &str, side: usize) -> Vec<usize> {
 fn hexagons_are_regular() {
     for n in 1..=100 {
         let p = compile(&format!("pbr(albedo=hexagons({n}))")).unwrap();
-        let Op::Hexagons(columns, rows, ..) = p.nodes[p.albedo] else {
+        let Op::Hexagons([columns, rows], ..) = Scene::new(&p, 64, 64).nodes[p.albedo] else {
             panic!("no hexagons");
         };
         // Rows of regular hexagons are sqrt(3)/2 widths apart, and shifted ones need a pair.
@@ -966,7 +1224,7 @@ fn math_is_defined_everywhere_and_folds_constants() {
 #[test]
 fn coordinate_and_math_errors() {
     for (field, message) in [
-        ("grid(0,4)", "integer in 1..512"),
+        ("grid(-1,4)", "integer in 0..512"),
         ("grid(4,4,0.5,0.3)", "gap + 2*bevel"),
         ("grid(4,4,0.1)", "argument count"),
         ("hexagons(0)", "integer in 1..512"),
@@ -1295,6 +1553,72 @@ fn images_cover_the_tile_and_can_be_moved() {
         assert!((gray[0] as f32 - luma).abs() < 1.1);
     }
     assert!(colors("i.alpha", N).iter().all(|c| *c == [255; 3]));
+}
+#[test]
+fn images_keep_their_proportions() {
+    // How often a picture of `shape` pixels shows on a map, by the position in the picture that
+    // its red and green tell.
+    let copies = |shape: (usize, usize), (width, height): (usize, usize), field: &str| {
+        let bytes = draw_on(shape, |x, y| {
+            let share = |k: usize, n: usize| ((k as f32 + 0.5) / n as f32 * 255.0) as u8;
+            [share(x, shape.0), share(y, shape.1), 0, 255]
+        });
+        let src = format!("i=image(\"p.png\",0) pbr(albedo={field})");
+        let p = lang::compile(&src, &Album(vec![("p.png", bytes)])).unwrap();
+        let m = super::bake(&p, width, height).unwrap();
+        // The positions jump back once for each copy.
+        let count = |line: Vec<u8>| {
+            line.windows(2)
+                .filter(|w| w[1].saturating_add(100) < w[0])
+                .count()
+                + 1
+        };
+        let (row, column) = (height / 5, width / 5);
+        [
+            count(
+                (0..width)
+                    .map(|x| m.pixels[row * width + x].albedo[0])
+                    .collect(),
+            ),
+            count(
+                (0..height)
+                    .map(|y| m.pixels[y * width + column].albedo[1])
+                    .collect(),
+            ),
+        ]
+    };
+    for (shape, map, field, found) in [
+        // Once over a square, whatever its shape is.
+        ((64, 64), (64, 64), "i", [1, 1]),
+        ((64, 32), (64, 64), "i", [1, 1]),
+        // On longer maps as often as it fits.
+        ((64, 64), (128, 64), "i", [2, 1]),
+        ((64, 64), (64, 192), "i", [1, 3]),
+        ((64, 32), (128, 64), "i", [1, 1]),
+        ((32, 64), (128, 64), "i", [4, 1]),
+        ((64, 32), (64, 128), "i", [1, 4]),
+        ((128, 32), (128, 64), "i", [1, 1]),
+        // Once over each tile, as on a square.
+        (
+            (64, 32),
+            (256, 128),
+            "at(i,grid(2,2).x,grid(2,2).y)",
+            [4, 2],
+        ),
+        (
+            (64, 64),
+            (256, 128),
+            "at(i,grid(0,0).x,grid(0,0).y)",
+            [1, 1],
+        ),
+        ((64, 64), (128, 64), "warp(i,0.25,0)", [3, 1]),
+    ] {
+        assert_eq!(
+            copies(shape, map, field),
+            found,
+            "{shape:?} on {map:?}: {field}"
+        );
+    }
 }
 #[test]
 fn a_tile_takes_the_mean_color_under_it() {

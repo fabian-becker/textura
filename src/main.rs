@@ -19,11 +19,12 @@ fn help() -> String {
     format!(
         "Textura — procedural material compiler
   textura check <file.tex|->
-  textura eval  <file.tex|-> --out <new-directory> [--size {}]
+  textura eval  <file.tex|-> --out <new-directory> [--size {} | --size 1024x512]
                 [--target maps|orm|godot] [--mesh model.glb [--slot material-name]]
   textura example
 
-Use - to read from stdin. Size: {}..{}. Existing directories are never overwritten.
+Use - to read from stdin. Size: {}..{} pixels, square or width x height. Existing
+directories are never overwritten.
 Included files and images are read from the folder of the program, or the current one with -.",
         export::DEFAULT_SIZE,
         export::MIN_SIZE,
@@ -34,24 +35,17 @@ Included files and images are read from the folder of the program, or the curren
 /// The preview image and the names of all optional files that were written.
 fn evaluate(
     program: &lang::Program,
-    size: usize,
+    size: export::Size,
     out: Option<&Path>,
     options: export::Options,
 ) -> Result<(Vec<u8>, Vec<String>), String> {
-    if !(export::MIN_SIZE..=export::MAX_SIZE).contains(&size) {
-        return Err(format!(
-            "expected size {}..{}",
-            export::MIN_SIZE,
-            export::MAX_SIZE
-        ));
-    }
     if let Some(dir) = out
         && dir.try_exists().map_err(|e| e.to_string())?
     {
         return Err(format!("{} already exists", dir.display()));
     }
     let bundle = options.prepare(out.is_some())?;
-    let maps = render::bake(program, size)?;
+    let maps = render::bake(program, size.width, size.height)?;
     let preview = export::preview(&maps).map_err(|e| e.to_string())?;
     let mut extra = Vec::new();
     if let Some(dir) = out {
@@ -90,20 +84,12 @@ fn run() -> Result<(), String> {
         _ => return Err(help()),
     }
     let file = args.next().ok_or_else(help)?;
-    let mut size = export::DEFAULT_SIZE;
+    let mut size = export::Size::new(export::DEFAULT_SIZE, None)?;
     let mut out = None;
     let mut options = export::Options::default();
     while let Some(flag) = args.next() {
         match (command.as_str(), flag.as_str()) {
-            ("eval", "--size") => {
-                size = args
-                    .next()
-                    .and_then(|v| v.parse().ok())
-                    .filter(|v| (export::MIN_SIZE..=export::MAX_SIZE).contains(v))
-                    .ok_or_else(|| {
-                        format!("expected --size {}..{}", export::MIN_SIZE, export::MAX_SIZE)
-                    })?
-            }
+            ("eval", "--size") => size = args.next().ok_or("missing size")?.parse()?,
             ("eval", "--target") => {
                 options.target = args.next().ok_or("missing target")?.parse()?
             }
@@ -150,7 +136,7 @@ fn run() -> Result<(), String> {
     let out = out.ok_or("eval requires --out <new-directory>")?;
     evaluate(&program, size, Some(&out), options)?;
     println!(
-        "OK: {size}x{size}, seed {}, preview: {}",
+        "OK: {size}, seed {}, preview: {}",
         program.seed,
         out.join("preview.png").display()
     );

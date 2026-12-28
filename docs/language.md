@@ -67,9 +67,15 @@ pbr(floor, ao=occlusion(floor.height, 0.02, 0.08), strength=0.03)
 ## Reference
 
 Limits: source up to 64 KiB, 1024 graph nodes including constants and defaults.
-Sizes: 16..4096 pixels square (default 256); use a few pixels per smallest feature.
+Sizes: 16..4096 pixels, square by default (256); use a few pixels per smallest feature.
 Noise calls with identical inputs share the same pattern. Values clamp to 0..1
 at export.
+Longer maps: --size 1024x512, over MCP size and height, one side up to 16 times the other.
+All counts and lengths ("tile width") refer to the shorter side, and the longer side shows
+more of the same: nothing is stretched, counts are rounded so that it tiles. A count of 0 in
+grid is one tile across the whole map: for a trim sheet, select strips with
+v = grid(0, 0).y + 0.5 and put parts along them with grid(12, 0). Give meshes UVs with the
+proportions of the map.
 
 - pbr(albedo=color, height=0, roughness=0.5, metallic=0, strength=0.01).
   Only albedo is required. Strength scales normals, not height, in 0..1.
@@ -94,7 +100,8 @@ at export.
 - include "lib/aging.tex" inserts the definitions in another file, which has no seed or pbr.
   Paths start at the file they are in (over MCP: at the output root) and stay below it. The
   exported material.tex contains the included text, so it works alone.
-- image("photo.png") is a color field: the picture once over the whole tile. Its .gray and
+- image("photo.png") is a color field: the picture once over the whole tile, on longer maps
+  as often as its proportions fit. Its .gray and
   .alpha are scalars, so image("relief.png").gray is a height map. Paths are as for include;
   PNG only, up to 4096x4096 pixels, 16 files. If opposite edges do not continue each other,
   image("photo.png", 0.2) blends a strip that wide (0..0.5) at each edge; 0 keeps them, for a
@@ -116,15 +123,15 @@ at export.
   smears uphill; curvature(h,r) is 0.5 on flats, higher on ridges;
   occlusion(h,r,depth) estimates visibility with depth 0..1. Constant radius
   0 < r <= 0.25 in tile widths; below one pixel it loses detail.
-  distance(mask) is the distance in tile widths to where mask reaches 0.5: 0 inside, 1 if it
-  never does. glow = 1 - smoothstep(0, 0.03, distance(1 - tiles)) is a halo around the gaps.
+  distance(mask) is the distance in tile widths to where mask reaches 0.5: 0 inside, 1 or
+  more if it never does. glow = 1 - smoothstep(0, 0.03, distance(1 - tiles)) is a halo around the gaps.
   At most 16 filtered fields or 512 MiB with scatters and images (a 4096² field takes 64 MiB).
 - bricks(evenRows, columns, gap, bevel): relief of staggered bricks.
   grid(columns, rows, gap, bevel): aligned tiles.
   hexagons(n, gap, bevel): about n across, corner up. n is rounded to a count that tiles and
   stays regular: 5, 7, 9, 10, 12, 14, 16 and so on.
   herringbone(n, ratio, gap, bevel): planks 2..16 times as long as wide, 2*ratio*n widths
-  across the tile. rotate(herringbone(1, 6, 0.03, 0.07), 1, 1) is the usual zigzag floor.
+  across the tile (more on maps like 4:3, where few counts fit both sides). rotate(herringbone(1, 6, 0.03, 0.07), 1, 1) is the usual zigzag floor.
   Counts 1..512 (herringbone 1..64); gap >= 0, bevel > 0, gap + 2*bevel <= 1, in row heights,
   shorter tile sides or widths. Without gap and bevel, all but bricks slope from each edge to
   the center.
@@ -160,7 +167,8 @@ at export.
   palettes, and as levels: ramp(x, 0.3, 0, 0.7, 1) stretches contrast.
 - mix(a,b,mask), smoothstep(low,high,x) with low < high, threshold(cut,x)
   (1 if x >= cut), min(a,b), max(a,b), abs(x), clamp(x). Mix clamps its scalar mask.
-- Preview: lit sphere and lit 2x2 repeat, then every map with a caption. Constant channels
+- Preview: lit sphere and lit 2x2 repeat (longer maps: repeated along the shorter side, ends
+  joined in the middle), then every map with a caption. Constant channels
   print their value. AO darkens only the soft light, as in engines. Emission glows, and
   transparent areas show a checker behind the lit panels.
 - Maps: albedo.png RGB8 sRGB; normal.png RGB8 tangent-space OpenGL +Y; height.png

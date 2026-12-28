@@ -1,4 +1,4 @@
-//! Scalar neighborhood effects. All distances in scripts are fractions of a tile.
+//! Scalar neighborhood effects. Distances in programs are fractions of the shorter tile side.
 use super::patterns::mix;
 use crate::lang::{Filter, Transform};
 use std::{f32::consts::FRAC_1_SQRT_2 as D, thread};
@@ -14,18 +14,22 @@ const RAYS: [(f32, f32); 8] = [
     (D, -D),
 ];
 
-/// Fill the rows of an n×n image, spread over the processor cores.
-fn fill<T: Clone + Default + Send>(n: usize, row: impl Fn(usize, &mut [T]) + Sync) -> Vec<T> {
-    let mut image = vec![T::default(); n * n];
+/// Fill the rows of an image, spread over the processor cores.
+fn fill<T: Clone + Default + Send>(
+    width: usize,
+    height: usize,
+    row: impl Fn(usize, &mut [T]) + Sync,
+) -> Vec<T> {
+    let mut image = vec![T::default(); width * height];
     let workers = thread::available_parallelism()
         .map_or(1, usize::from)
-        .min(n);
-    let rows = n.div_ceil(workers);
+        .min(height);
+    let rows = height.div_ceil(workers);
     let row = &row;
     thread::scope(|scope| {
-        for (part, block) in image.chunks_mut(rows * n).enumerate() {
+        for (part, block) in image.chunks_mut(rows * width).enumerate() {
             scope.spawn(move || {
-                for (k, out) in block.chunks_mut(n).enumerate() {
+                for (k, out) in block.chunks_mut(width).enumerate() {
                     row(part * rows + k, out);
                 }
             });
@@ -33,10 +37,11 @@ fn fill<T: Clone + Default + Send>(n: usize, row: impl Fn(usize, &mut [T]) + Syn
     });
     image
 }
-fn transposed(image: &[f32], n: usize) -> Vec<f32> {
-    fill(n, |x, column| {
+/// An image with rows of `width` values, with its rows and columns exchanged.
+fn transposed(image: &[f32], width: usize) -> Vec<f32> {
+    fill(image.len() / width, width, |x, column| {
         for (y, out) in column.iter_mut().enumerate() {
-            *out = image[y * n + x];
+            *out = image[y * width + x];
         }
     })
 }
@@ -113,14 +118,16 @@ fn lowest(heights: &[f64]) -> impl Iterator<Item = f64> {
 }
 /// Distance to the outline of the area where the values are at least 0.5, in pixels and with
 /// rows and columns exchanged. Uses the points where the outline crosses the rows.
-fn to_outline(image: &[f32], n: usize) -> Vec<f32> {
-    let rows = fill(n, |y, out| {
-        for (out, gap) in out.iter_mut().zip(beside(&image[y * n..(y + 1) * n])) {
+fn to_outline(image: &[f32], width: usize) -> Vec<f32> {
+    let height = image.len() / width;
+    let rows = fill(width, height, |y, out| {
+        for (out, gap) in out.iter_mut().zip(beside(&image[y * width..][..width])) {
             *out = gap as f32
         }
     });
-    fill(n, |x, column| {
-        let squares: Vec<f64> = (0..n).map(|y| (rows[y * n + x] as f64).powi(2)).collect();
+    fill(height, width, |x, column| {
+        let square = |y| (rows[y * width + x] as f64).powi(2);
+        let squares: Vec<f64> = (0..height).map(square).collect();
         for (out, square) in column.iter_mut().zip(lowest(&squares)) {
             *out = square.sqrt() as f32
         }
@@ -128,59 +135,61 @@ fn to_outline(image: &[f32], n: usize) -> Vec<f32> {
 }
 
 pub(super) struct Field {
-    pub size: usize,
+    pub width: usize,
+    pub height: usize,
+    /// Pixels per unit of length.
+    pub unit: usize,
     pub data: Vec<f32>,
 }
 impl Field {
     fn at(&self, x: f32, y: f32) -> f32 {
-        let n = self.size;
+        let (w, h) = (self.width, self.height);
         let (ix, iy) = (x.floor(), y.floor());
         let (a, b) = (
-            (ix as i32).rem_euclid(n as i32) as usize,
-            (iy as i32).rem_euclid(n as i32) as usize,
+            (ix as i32).rem_euclid(w as i32) as usize,
+            (iy as i32).rem_euclid(h as i32) as usize,
         );
-        let next = (a + 1) % n;
-        let row = |j| mix(self.data[j * n + a], self.data[j * n + next], x - ix);
-        mix(row(b), row((b + 1) % n), y - iy)
+        let next = (a + 1) % w;
+        let row = |j| mix(self.data[j * w + a], self.data[j * w + next], x - ix);
+        mix(row(b), row((b + 1) % h), y - iy)
     }
 
-    pub fn transform(self, how: Transform) -> Self {
-        let size = self.size;
-        let data = match how {
-            Transform::Blur(radius) => self.blur(radius * size as f32),
+    pub fn transform(mut self, how: Transform) -> Self {
+        self.data = match how {
+            Transform::Blur(radius) => self.blur(radius * self.unit as f32),
             Transform::Distance => self.distance(),
         };
-        Self { size, data }
+        self
     }
     /// Three box averages per axis come close to a Gaussian that ends at the radius.
-    fn blur(self, radius: f32) -> Vec<f32> {
-        let n = self.size;
-        let smooth_rows = |image: Vec<f32>| {
-            fill(n, |y, row| {
-                let mut other = image[y * n..(y + 1) * n].to_vec();
+    fn blur(&self, radius: f32) -> Vec<f32> {
+        let smooth_rows = |image: &[f32], width: usize| {
+            fill(width, image.len() / width, |y, row| {
+                let mut other = image[y * width..][..width].to_vec();
                 average(&other, row, radius / 3.0);
                 average(row, &mut other, radius / 3.0);
                 average(&other, row, radius / 3.0);
             })
         };
-        let columns = transposed(&smooth_rows(self.data), n);
-        transposed(&smooth_rows(columns), n)
+        let (w, h) = (self.width, self.height);
+        let columns = transposed(&smooth_rows(&self.data, w), w);
+        transposed(&smooth_rows(&columns, h), h)
     }
-    /// In tile widths; 1 everywhere if the field stays below 0.5.
-    fn distance(self) -> Vec<f32> {
-        let n = self.size;
+    /// In units of length. If the field stays below 0.5, it is the longer side everywhere.
+    fn distance(&self) -> Vec<f32> {
+        let (w, h) = (self.width, self.height);
         // A flat stretch of the outline crosses few rows but many columns, and vice versa.
-        let across = to_outline(&transposed(&self.data, n), n);
-        let down = transposed(&to_outline(&self.data, n), n);
+        let across = to_outline(&transposed(&self.data, w), h);
+        let down = transposed(&to_outline(&self.data, w), h);
         let nearer = across.iter().zip(&down).map(|(a, b)| a.min(*b));
         nearer
-            .map(|d| if d.is_finite() { d / n as f32 } else { 1.0 })
+            .map(|d| d.min(w.max(h) as f32) / self.unit as f32)
             .collect()
     }
 
     pub fn filter(&self, i: usize, op: Filter, fields: &[Option<Field>]) -> f32 {
-        let n = self.size;
-        let (x, y) = ((i % n) as f32, (i / n) as f32);
+        let n = self.unit;
+        let (x, y) = ((i % self.width) as f32, (i / self.width) as f32);
         let center = self.data[i];
         let sample = |dx: f32, dy: f32, r: f32| self.at(x + dx * r, y + dy * r);
         match op {

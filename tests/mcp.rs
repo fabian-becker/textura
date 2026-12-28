@@ -130,3 +130,46 @@ fn stdio_session_and_cli_agree() {
         assert_eq!(read("cli"), read("bake"), "map mismatch: {name}");
     }
 }
+
+#[test]
+fn maps_have_the_size_and_height_that_are_asked_for() {
+    let tmp = Scratch::new("mcp-shape");
+    let mut client = Client::start(tmp.path());
+    client.initialize();
+    let src = "h = bricks(6, 3, 0.1, 0.1) pbr(albedo=h.id, height=h)";
+    let mut call = |name: &str, args: Value, start: &str| {
+        let content = client.call(name, args, !start.starts_with(char::is_numeric));
+        let text = content[0]["text"].as_str().unwrap();
+        assert!(text.starts_with(start) || text.contains(start), "{text}");
+    };
+    call(
+        "eval",
+        json!({"code":src,"size":64,"height":32,"out":"wide"}),
+        "64x32, seed 0",
+    );
+    // A size alone is square, and so is the default.
+    call("eval", json!({"code":src,"size":32}), "32x32, seed 0");
+    call("eval", json!({"code":src,"height":128}), "256x128, seed 0");
+    call(
+        "export",
+        json!({"out":"tall","size":32,"height":64}),
+        "32x64, seed 0",
+    );
+    call(
+        "eval",
+        json!({"code":src,"size":1024,"height":32}),
+        "too narrow",
+    );
+    call(
+        "eval",
+        json!({"code":src,"size":64,"height":0}),
+        "expected size 16..4096",
+    );
+    client.close();
+    let cli = common::eval(tmp.path(), src, "cli", &["--size", "64x32"]);
+    assert!(cli.status.success());
+    for name in ["albedo", "normal", "height", "preview"] {
+        let read = |dir: &str| fs::read(tmp.path().join(dir).join(format!("{name}.png"))).unwrap();
+        assert_eq!(read("cli"), read("wide"), "map mismatch: {name}");
+    }
+}

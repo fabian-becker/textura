@@ -50,3 +50,57 @@ fn reproducible_stdin_exports_and_overwrite_guard() {
             .contains("seed = 7")
     );
 }
+
+#[test]
+fn maps_need_not_be_square() {
+    let tmp = Scratch::new("shape");
+    let src = "h = hexagons(4) pbr(albedo=h, height=h, ao=h, emission=h, opacity=h)";
+    let shape = |file: &std::path::Path| {
+        let bytes = fs::read(file).unwrap();
+        [16, 20].map(|i| u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap()))
+    };
+    for (size, expected) in [
+        ("64x32", [64, 32]),
+        ("32x48", [32, 48]),
+        ("256x16", [256, 16]),
+    ] {
+        let run = eval(
+            tmp.path(),
+            src,
+            size,
+            &["--size", size, "--target", "godot"],
+        );
+        let message = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{message}");
+        let message = String::from_utf8_lossy(&run.stdout).into_owned();
+        assert!(
+            message.starts_with(&format!("OK: {size}, seed ")),
+            "{message}"
+        );
+        let maps = fs::read_dir(tmp.path().join(size)).unwrap();
+        let maps = maps.map(|entry| entry.unwrap().path());
+        let maps = maps.filter(|p| p.extension().is_some_and(|e| e == "png"));
+        let (sheets, maps): (Vec<_>, Vec<_>) = maps.partition(|p| p.ends_with("preview.png"));
+        assert_eq!((sheets.len(), maps.len()), (1, 9));
+        assert_eq!(shape(&sheets[0])[0], 636);
+        for map in maps {
+            assert_eq!(shape(&map), expected, "{}", map.display());
+        }
+    }
+    for (size, message) in [
+        ("8x64", "expected size 16..4096"),
+        ("64x4097", "expected size 16..4096"),
+        ("512x16", "512x16 is too narrow"),
+        ("64x", "or 1024x512"),
+        ("64x32x16", "or 1024x512"),
+        ("-64", "or 1024x512"),
+    ] {
+        let run = eval(tmp.path(), src, "bad", &["--size", size]);
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            !run.status.success() && error.contains(message),
+            "{size}: {error}"
+        );
+        assert!(!tmp.path().join("bad").exists());
+    }
+}

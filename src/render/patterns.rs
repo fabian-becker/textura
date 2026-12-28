@@ -1,4 +1,5 @@
 //! Seamless UV-space kernels shared by the graph sampler and neighborhood filters.
+use super::scene::Sides;
 use crate::lang::Shape;
 use std::f32::consts::TAU;
 
@@ -21,26 +22,25 @@ pub(super) fn smooth(t: f32) -> f32 {
 pub(super) fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
-pub(super) fn noise(u: f32, v: f32, period: i32, seed: u32) -> f32 {
-    rectangular_noise(u, v, period, period, seed)
-}
-pub(super) fn rectangular_noise(u: f32, v: f32, columns: i32, rows: i32, seed: u32) -> f32 {
+pub(super) fn noise((u, v): (f32, f32), [columns, rows]: [i32; 2], seed: u32) -> f32 {
     let (x, y) = (u * columns as f32, v * rows as f32);
     let (i, j) = (x.floor() as i32, y.floor() as i32);
     let h = |a, b| hash((i + a) % columns, (j + b) % rows, seed);
     let (s, t) = (smooth(x.fract()), smooth(y.fract()));
     mix(mix(h(0, 0), h(1, 0), s), mix(h(0, 1), h(1, 1), s), t)
 }
-/// Relief of staggered bricks. Gap and bevel are fractions of the row height.
+/// Relief of staggered bricks on a tile with sides `a` and `b`. Gap and bevel are fractions of
+/// the row height.
 pub(super) fn bricks(
     (u, v): (f32, f32),
     (r, c): (i32, i32),
+    [a, b]: Sides,
     (gap, bevel): (f32, f32),
     seed: u32,
 ) -> (f32, Unit) {
     let y = v * r as f32;
     let x = u * c as f32 + 0.5 * (y.floor() as i32 % 2) as f32;
-    let dx = (0.5 - (x.fract() - 0.5).abs()) * r as f32 / c as f32;
+    let dx = (0.5 - (x.fract() - 0.5).abs()) * r as f32 / c as f32 * (a / b);
     let dy = 0.5 - (y.fract() - 0.5).abs();
     let id = hash(x as i32 % c, y as i32 % r, seed);
     (
@@ -52,10 +52,11 @@ pub(super) fn bricks(
 pub(super) fn grid(
     (u, v): (f32, f32),
     (c, r): (i32, i32),
+    [a, b]: Sides,
     (gap, bevel): (f32, f32),
     seed: u32,
 ) -> (f32, Unit) {
-    let (width, height) = (1.0 / c as f32, 1.0 / r as f32);
+    let (width, height) = (a / c as f32, b / r as f32);
     let short = width.min(height);
     let (x, y) = (u * c as f32, v * r as f32);
     // Rounding can put a point just below 1 into cell c, which is cell 0 again.
@@ -70,7 +71,7 @@ pub(super) fn grid(
 /// every other one is shifted by half a width. Gap and bevel are fractions of the width.
 pub(super) fn hexagons(
     (u, v): (f32, f32),
-    (c, r): (i32, i32),
+    [c, r]: [i32; 2],
     (gap, bevel): (f32, f32),
     seed: u32,
 ) -> (f32, Unit) {
@@ -95,13 +96,13 @@ pub(super) fn hexagons(
 /// is shifted by one cell. Gap and bevel are fractions of the plank width.
 pub(super) fn herringbone(
     (u, v): (f32, f32),
-    n: i32,
+    repeats: [i32; 2],
     k: i32,
     (gap, bevel): (f32, f32),
     seed: u32,
 ) -> (f32, Unit) {
-    let side = 2 * k * n;
-    let (x, y) = (u * side as f32, v * side as f32);
+    let [columns, rows] = repeats.map(|n| 2 * k * n);
+    let (x, y) = (u * columns as f32, v * rows as f32);
     let (i, j) = (x as i32, y as i32);
     let step = (i - j).rem_euclid(2 * k);
     // Position along the plank and across it, turned but not mirrored, and its first cell.
@@ -116,8 +117,8 @@ pub(super) fn herringbone(
     let length = k as f32;
     let edge = along.min(length - along).min(0.5 - across.abs());
     let id = hash(
-        start.0.rem_euclid(side),
-        start.1.rem_euclid(side),
+        start.0.rem_euclid(columns),
+        start.1.rem_euclid(rows),
         seed ^ salt,
     );
     (
@@ -128,14 +129,15 @@ pub(super) fn herringbone(
 
 // Distance to the border between the two nearest sites. Distances use unwrapped neighbors,
 // but the jitter and ID use wrapped coordinates so a site's copies match on opposite edges.
-pub(super) fn cells(u: f32, v: f32, n: i32, seed: u32) -> (f32, Unit) {
-    let (x, y) = (u.rem_euclid(1.0) * n as f32, v.rem_euclid(1.0) * n as f32);
+pub(super) fn cells(u: f32, v: f32, [columns, rows]: [i32; 2], seed: u32) -> (f32, Unit) {
+    let x = u.rem_euclid(1.0) * columns as f32;
+    let y = v.rem_euclid(1.0) * rows as f32;
     let mut first = f32::INFINITY;
     let mut second = f32::INFINITY;
     let mut nearest = [0.0; 4];
     for j in (y as i32 - 2)..=(y as i32 + 2) {
         for i in (x as i32 - 2)..=(x as i32 + 2) {
-            let h = |k| hash(i.rem_euclid(n), j.rem_euclid(n), seed ^ k);
+            let h = |k| hash(i.rem_euclid(columns), j.rem_euclid(rows), seed ^ k);
             let dx = i as f32 + 0.12 + 0.76 * h(0x9e37) - x;
             let dy = j as f32 + 0.12 + 0.76 * h(0x51f2) - y;
             let d = dx * dx + dy * dy;
@@ -153,12 +155,18 @@ pub(super) fn cells(u: f32, v: f32, n: i32, seed: u32) -> (f32, Unit) {
 
 // A jittered, tapered line in each cell. Check neighbors so that lines can
 // cross tile boundaries; hashing uses the same wrapped IDs on either side.
-pub(super) fn scratches(u: f32, v: f32, n: i32, width: f32, angle: f32, seed: u32) -> f32 {
-    let (x, y) = (u * n as f32, v * n as f32);
+pub(super) fn scratches(
+    (u, v): (f32, f32),
+    [columns, rows]: [i32; 2],
+    width: f32,
+    angle: f32,
+    seed: u32,
+) -> f32 {
+    let (x, y) = (u * columns as f32, v * rows as f32);
     let mut mask = 0.0f32;
     for j in (y as i32 - 1)..=(y as i32 + 1) {
         for i in (x as i32 - 1)..=(x as i32 + 1) {
-            let h = |k| hash(i.rem_euclid(n), j.rem_euclid(n), seed ^ k);
+            let h = |k| hash(i.rem_euclid(columns), j.rem_euclid(rows), seed ^ k);
             let dx = x - i as f32 - h(7);
             let dy = y - j as f32 - h(11);
             if dx * dx + dy * dy > 0.6 {

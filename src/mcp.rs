@@ -1,7 +1,7 @@
 //! A session belongs to one stdio connection. Only successful evaluations enter history.
 use crate::{
     evaluate,
-    export::{self, Options, Target},
+    export::{self, Options, Size, Target},
     files::Folder,
     lang,
 };
@@ -32,8 +32,10 @@ struct Eval {
     /// Complete Textura program. Replaces the active source on success. Included files and
     /// images are read from the configured output root.
     code: String,
-    /// Square map resolution, 16..4096. Defaults to 256.
+    /// Map resolution, 16..4096. Defaults to 256. Square, unless height is given as well.
     size: Option<usize>,
+    /// Optional height in pixels for a map that is not square; size is then its width.
+    height: Option<usize>,
     /// Optional new folder name under the configured output root. Omit for a memory-only preview.
     out: Option<String>,
     /// maps (default), orm (packed PNG), or godot (packed PNG and .tres).
@@ -48,8 +50,10 @@ struct Eval {
 struct Export {
     /// New folder name (ASCII letters, digits, underscores or hyphens).
     out: String,
-    /// Defaults to 2048.
+    /// Defaults to 2048. Square, unless height is given as well.
     size: Option<usize>,
+    /// Optional height in pixels for a map that is not square; size is then its width.
+    height: Option<usize>,
     /// maps (default), orm (packed PNG), or godot (packed PNG and .tres).
     target: Option<Target>,
     /// Optional input GLB filename directly under the output root. Must have TEXCOORD_0.
@@ -142,7 +146,7 @@ impl Textura {
 fn render(
     root: PathBuf,
     src: &str,
-    size: usize,
+    size: Size,
     out: Option<String>,
     target: Option<Target>,
     mesh: Option<String>,
@@ -199,7 +203,7 @@ fn render(
     );
     Ok(vec![
         ContentBlock::text(format!(
-            "{size}x{size}, seed {}, {} nodes; {location}",
+            "{size}, seed {}, {} nodes; {location}",
             program.seed,
             program.nodes.len()
         )),
@@ -210,14 +214,14 @@ fn render(
 #[tool_router]
 impl Textura {
     #[tool(
-        description = "Render a complete tileable PBR material and return an inline contact sheet. Optional out writes the PNG maps (AO, emission and opacity only when used), source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax and recipes: layered materials, scattered leaves or stones, your own PNG images."
+        description = "Render a complete tileable PBR material, square or not, and return an inline contact sheet. Optional out writes the PNG maps (AO, emission and opacity only when used), source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax and recipes: layered materials, scattered leaves or stones, your own PNG images."
     )]
     async fn eval(&self, Parameters(req): Parameters<Eval>) -> CallToolResult {
         self.run(move |session, root| {
             let result = render(
                 root,
                 &req.code,
-                req.size.unwrap_or(export::DEFAULT_SIZE),
+                Size::new(req.size.unwrap_or(export::DEFAULT_SIZE), req.height)?,
                 req.out,
                 req.target,
                 req.mesh,
@@ -247,7 +251,7 @@ impl Textura {
             render(
                 root,
                 session.current()?,
-                req.size.unwrap_or(export::DEFAULT_EXPORT_SIZE),
+                Size::new(req.size.unwrap_or(export::DEFAULT_EXPORT_SIZE), req.height)?,
                 Some(req.out),
                 req.target,
                 req.mesh,

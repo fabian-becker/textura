@@ -7,13 +7,57 @@ use std::{error::Error, fs::File, io::Write, path::Path};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-/// Square map resolutions accepted from the CLI and the MCP tools.
+/// Pixels of a map side, as accepted from the CLI and the MCP tools.
 pub const MIN_SIZE: usize = 16;
 pub const MAX_SIZE: usize = 4096;
+/// Longer side of a map as a multiple of the shorter one.
+const MAX_ASPECT: usize = 16;
 /// Resolution used when the caller does not pass one. The MCP schema descriptions in
 /// `mcp.rs` name these numbers, so keep the two in step.
 pub const DEFAULT_SIZE: usize = 256;
 pub const DEFAULT_EXPORT_SIZE: usize = 2048;
+
+/// Resolution of a map in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub width: usize,
+    pub height: usize,
+}
+impl Size {
+    /// Square, unless there is a height.
+    pub fn new(width: usize, height: Option<usize>) -> std::result::Result<Self, String> {
+        let height = height.unwrap_or(width);
+        let allowed = MIN_SIZE..=MAX_SIZE;
+        if !allowed.contains(&width) || !allowed.contains(&height) {
+            return Err(format!("expected size {MIN_SIZE}..{MAX_SIZE}"));
+        }
+        if width.max(height) > MAX_ASPECT * width.min(height) {
+            return Err(format!(
+                "{width}x{height} is too narrow: one side can be {MAX_ASPECT} times the other"
+            ));
+        }
+        Ok(Self { width, height })
+    }
+}
+impl std::str::FromStr for Size {
+    type Err = String;
+    /// `512`, or `1024x512` with the width first.
+    fn from_str(text: &str) -> std::result::Result<Self, String> {
+        let number = |text: &str| {
+            let number = text.parse().ok();
+            number.ok_or_else(|| format!("expected --size {MIN_SIZE}..{MAX_SIZE} or 1024x512"))
+        };
+        match text.split_once('x') {
+            Some((width, height)) => Self::new(number(width)?, Some(number(height)?)),
+            None => Self::new(number(text)?, None),
+        }
+    }
+}
+impl std::fmt::Display for Size {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
 
 #[derive(Default, Copy, Clone, PartialEq)]
 #[cfg_attr(
@@ -148,16 +192,21 @@ fn studio(r: Rgb, rough: f32) -> Rgb {
 }
 /// Stands in for the bloom an engine camera adds: emission blurred on a coarse grid.
 struct Glow {
-    cells: usize,
+    columns: usize,
+    rows: usize,
     light: Vec<Rgb>,
 }
 impl Glow {
     fn new(m: &Maps, strength: f32) -> Self {
-        let cells = m.size.min(128);
-        let cell = |x: usize| x * cells / m.size;
-        let mut sums = vec![[0.0f32; 4]; cells * cells];
+        let short = m.width.min(m.height);
+        let cells = short.min(128);
+        let [columns, rows] = [m.width, m.height].map(|side| side * cells / short);
+        let mut sums = vec![[0.0f32; 4]; columns * rows];
         for (i, p) in m.pixels.iter().enumerate() {
-            let sum = &mut sums[cell(i / m.size) * cells + cell(i % m.size)];
+            let (x, y) = (i % m.width, i / m.width);
+            // The cell that holds the middle of the pixel.
+            let cell = |k: usize, n: usize, size: usize| (2 * k + 1) * n / (2 * size);
+            let sum = &mut sums[cell(y, rows, m.height) * columns + cell(x, columns, m.width)];
             (0..3).for_each(|c| sum[c] += linear(p.emission[c]) * strength);
             sum[3] += 1.0;
         }
@@ -172,13 +221,15 @@ impl Glow {
             .collect();
         let total: f32 = weights.iter().sum();
         // Wrapped and separable: along the rows, then along the columns.
-        for (along, across) in [(1, cells), (cells, 1)] {
+        for (along, across, length, lines) in
+            [(1, columns, columns, rows), (columns, 1, rows, columns)]
+        {
             let source = light.clone();
-            for line in 0..cells {
-                for x in 0..cells {
+            for line in 0..lines {
+                for x in 0..length {
                     let mut sum = [0.0; 3];
                     for (k, weight) in weights.iter().enumerate() {
-                        let from = (x + k + (reach / cells + 1) * cells - reach) % cells;
+                        let from = (x + k + (reach / length + 1) * length - reach) % length;
                         let value = source[line * across + from * along];
                         (0..3).for_each(|c| sum[c] += value[c] * weight / total);
                     }
@@ -186,18 +237,22 @@ impl Glow {
                 }
             }
         }
-        Self { cells, light }
+        Self {
+            columns,
+            rows,
+            light,
+        }
     }
-    fn at(&self, i: usize, size: usize) -> Rgb {
-        let n = self.cells;
-        let place = |x: usize| {
+    fn at(&self, i: usize, m: &Maps) -> Rgb {
+        let place = |x: usize, size: usize, n: usize| {
             let x = (x as f32 + 0.5) * n as f32 / size as f32 + n as f32 - 0.5;
             (x as usize % n, (x as usize + 1) % n, x.fract())
         };
-        let ((x0, x1, s), (y0, y1, t)) = (place(i % size), place(i / size));
+        let (x0, x1, s) = place(i % m.width, m.width, self.columns);
+        let (y0, y1, t) = place(i / m.width, m.height, self.rows);
         let row = |y: usize, c| {
-            let (a, b) = (self.light[y * n + x0][c], self.light[y * n + x1][c]);
-            a + (b - a) * s
+            let row = &self.light[y * self.columns..];
+            row[x0][c] + (row[x1][c] - row[x0][c]) * s
         };
         [0, 1, 2].map(|c| row(y0, c) + (row(y1, c) - row(y0, c)) * t)
     }
@@ -215,7 +270,7 @@ impl<'a> Lit<'a> {
     /// Light added by the pixel itself and by its bright surroundings.
     fn emitted(&self, i: usize) -> Option<Rgb> {
         let (strength, glow) = (self.maps.emission_strength?, self.glow.as_ref()?);
-        let (own, around) = (self.maps.pixels[i].emission, glow.at(i, self.maps.size));
+        let (own, around) = (self.maps.pixels[i].emission, glow.at(i, self.maps));
         let light = [0, 1, 2].map(|c| linear(own[c]) * strength + 0.5 * around[c]);
         // Limit the brightest channel and scale the others with it: clipping them one by
         // one would turn every strong orange into yellow.
@@ -306,7 +361,8 @@ fn backdrop(u: f32, v: f32, behind: f32) -> [u8; 3] {
     let shadow = 1.0 - 0.75 * (-(dx * dx + dy * dy) * 1.6).exp();
     [52.0, 57.0, 67.0].map(|top: f32| byte(top * (1.0 - 0.55 * v) * shadow * behind / 255.0))
 }
-/// Map pixel and bumped normal where the view ray at (x, y) meets a unit sphere.
+/// Map pixel and bumped normal where the view ray at (x, y) meets a unit sphere, which shows
+/// the shorter side of the map from pole to pole and as much of the other.
 fn sphere_hit(m: &Maps, x: f32, y: f32) -> Option<(usize, Rgb)> {
     let d = 1.0 - x * x - y * y;
     if d <= 0.0 {
@@ -315,9 +371,12 @@ fn sphere_hit(m: &Maps, x: f32, y: f32) -> Option<(usize, Rgb)> {
     let z = d.sqrt();
     let longitude = x.atan2(z);
     let latitude = y.asin();
-    let uv = |x: f32| ((x.rem_euclid(1.0) * m.size as f32) as usize) % m.size;
-    let i = uv(0.5 - latitude / std::f32::consts::PI) * m.size
-        + uv(0.5 + longitude / std::f32::consts::PI);
+    let short = m.width.min(m.height) as f32;
+    let place = |angle: f32, size: usize| {
+        let share = 0.5 + angle / std::f32::consts::PI * (short / size as f32);
+        ((share.rem_euclid(1.0) * size as f32) as usize) % size
+    };
+    let i = place(-latitude, m.height) * m.width + place(longitude, m.width);
     let [a, b, c] = m.normal(i);
     let (s, t) = longitude.sin_cos();
     Some((
@@ -453,8 +512,19 @@ impl Canvas {
     }
 }
 
-/// Captioned panels: a lit sphere and a lit 2×2 repeat on top, then every exported
-/// channel. Constant channels name their value instead of a ramp.
+/// How often the square tile panel repeats a map, and how far it starts within the map. One
+/// that is not square shows its longer side once, with its ends joined in the middle.
+fn tiling(m: &Maps) -> ([f32; 2], [f32; 2]) {
+    if m.width == m.height {
+        return ([2.0; 2], [0.0; 2]);
+    }
+    let long = m.width.max(m.height) as f32;
+    let repeat = [m.width, m.height].map(|side| long / side as f32);
+    (repeat, repeat.map(|n| if n == 1.0 { 0.5 } else { 0.0 }))
+}
+
+/// Captioned panels: a lit sphere and a lit repeat on top, then every exported channel.
+/// Constant channels name their value instead of a ramp.
 pub fn preview(m: &Maps) -> Result<Vec<u8>> {
     contact_sheet(m, 1)
 }
@@ -527,17 +597,21 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
     }
 
     let inner = hero * 2 + gap;
-    // More than six panels in one row would be too small for their captions.
-    let columns = if channels.len() > 6 {
-        4
-    } else {
-        channels.len()
+    // More than six panels in one row would be too small for their captions, and so would
+    // narrow ones.
+    let columns = match channels.len() {
+        n if m.width * 2 > m.height * 3 => n.min(3),
+        n if n > 6 => 4,
+        n => n,
     };
     let cell = (inner - gap * (columns - 1)) / columns;
     let rows = channels.len().div_ceil(columns);
+    // Panels have the shape of the map, but tall ones are limited.
+    let tall = (cell * m.height / m.width).clamp(1, cell.max(200 * scale));
+    let wide = (tall * m.width / m.height).clamp(1, cell);
     let (w, h) = (
         inner + margin * 2,
-        margin * 2 + band + hero + (gap + cell + band) * rows,
+        margin * 2 + band + hero + (gap + tall + band) * rows,
     );
     let mut canvas = Canvas {
         w,
@@ -546,12 +620,10 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
         radius: 5 * scale,
     };
     let text_y = |panel_y: usize| panel_y - band + (band - 7 * scale) / 2 - scale;
-    let samples = |repeat: f32, len: usize| {
-        ((m.size as f32 * repeat / len as f32).ceil() as usize).clamp(1, 4)
-    };
-    let sample = |u: f32, v: f32, repeat: f32| {
-        let at = |q: f32| (q * repeat * m.size as f32) as usize % m.size;
-        at(v) * m.size + at(u)
+    let samples = |pixels: f32, len: usize| ((pixels / len as f32).ceil() as usize).clamp(1, 4);
+    let sample = |u: f32, v: f32, [across, down]: [f32; 2]| {
+        let at = |q: f32, repeat: f32, size: usize| (q * repeat * size as f32) as usize % size;
+        at(v, down, m.height) * m.width + at(u, across, m.width)
     };
 
     let top = margin + band;
@@ -565,12 +637,16 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
     let lit = Lit::new(m);
     canvas.panel((margin, top, hero, hero), 3, |u, v| sphere(&lit, u, v));
     let right = margin + hero + gap;
-    canvas.text(right, text_y(top), "TILE 2×2", CAPTION);
-    let size = format!("{0}×{0} PX", m.size);
+    let (repeat, start) = tiling(m);
+    let [across, down] = repeat.map(|n| (n * 100.0).round() / 100.0);
+    let title = format!("TILE {across}×{down}");
+    canvas.text(right, text_y(top), &title, CAPTION);
+    let size = format!("{}×{} PX", m.width, m.height);
     let size_x = w - margin - canvas.text_width(&size);
     canvas.text(size_x, text_y(top), &size, NOTE);
-    canvas.panel((right, top, hero, hero), samples(2.0, hero), |u, v| {
-        let i = sample(u, v, 2.0);
+    let fine = samples(m.width as f32 * repeat[0], hero);
+    canvas.panel((right, top, hero, hero), fine, |u, v| {
+        let i = sample(u + start[0], v + start[1], repeat);
         lit.over(i, m.normal(i), || {
             [52.0, 57.0, 67.0].map(|c: f32| byte(c * checker(u, v) / 255.0))
         })
@@ -578,12 +654,13 @@ fn contact_sheet(m: &Maps, scale: usize) -> Result<Vec<u8>> {
 
     for (k, (name, note, color)) in channels.iter().enumerate() {
         let x = margin + (k % columns) * (inner - cell) / (columns - 1);
-        let row = top + hero + (gap + band) + (k / columns) * (cell + gap + band);
+        let row = top + hero + (gap + band) + (k / columns) * (tall + gap + band);
         canvas.text(x, text_y(row), name, CAPTION);
         let note_x = x + canvas.text_width(name) + scale;
         canvas.text(note_x, text_y(row), note, NOTE);
-        canvas.panel((x, row, cell, cell), samples(1.0, cell), |u, v| {
-            color(sample(u, v, 1.0))
+        let fine = samples(m.width as f32, wide);
+        canvas.panel((x, row, wide, tall), fine, |u, v| {
+            color(sample(u, v, [1.0; 2]))
         });
     }
 
@@ -624,8 +701,8 @@ pub fn save(
     let write = |name: &str, color, depth, data: &[u8]| -> Result<()> {
         encode_png(
             File::create_new(out.join(name))?,
-            m.size,
-            m.size,
+            m.width,
+            m.height,
             color,
             depth,
             data,
@@ -699,7 +776,10 @@ mod tests {
     use super::*;
 
     fn baked(src: &str) -> Maps {
-        crate::render::bake(&crate::lang::compile(src, &()).unwrap(), 16).unwrap()
+        baked_on((16, 16), src)
+    }
+    fn baked_on((width, height): (usize, usize), src: &str) -> Maps {
+        crate::render::bake(&crate::lang::compile(src, &()).unwrap(), width, height).unwrap()
     }
     fn lit(channels: &str, n: Rgb) -> [u8; 3] {
         let maps = baked(&format!("pbr(albedo=0.6, {channels})"));
@@ -717,14 +797,19 @@ mod tests {
         assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 1), "{a:?} {b:?}");
         assert_ne!(preview(&plain).unwrap(), preview(&tinted).unwrap());
     }
-    /// Decoded contact sheet, and its mean colour inside a rectangle.
-    fn sheet_mean(m: &Maps, x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> [f32; 3] {
+    /// Decoded contact sheet and its width.
+    fn sheet(m: &Maps) -> (Vec<u8>, usize) {
         let png = preview(m).unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(png))
             .read_info()
             .unwrap();
         let mut data = vec![0; reader.output_buffer_size().unwrap()];
         let width = reader.next_frame(&mut data).unwrap().width as usize;
+        (data, width)
+    }
+    /// Its mean colour inside a rectangle.
+    fn sheet_mean(m: &Maps, x: std::ops::Range<usize>, y: std::ops::Range<usize>) -> [f32; 3] {
+        let (data, width) = sheet(m);
         let count = (x.len() * y.len()) as f32;
         let mut sum = [0.0; 3];
         for (x, y) in y.flat_map(|y| x.clone().map(move |x| (x, y))) {
@@ -773,6 +858,90 @@ mod tests {
         assert!(show("").abs_diff((solid as f32 * 0.4) as u8) < 2);
         assert_eq!(show(", cutout=0.4"), solid);
         assert_eq!(show(", cutout=0.41"), 0);
+    }
+    #[test]
+    fn preview_keeps_the_shape_of_a_map() {
+        assert_eq!(tiling(&baked("pbr(albedo=1)")).0, [2.0, 2.0]);
+        // The far half of the map is white, the near half black.
+        for (shape, half, repeat) in [
+            ((64, 32), "threshold(0, grid(0,0).x)", [1.0, 2.0]),
+            ((32, 64), "threshold(0, grid(0,0).y)", [2.0, 1.0]),
+            ((256, 16), "threshold(0, grid(0,0).x)", [1.0, 16.0]),
+        ] {
+            let m = baked_on(shape, &format!("pbr(albedo={half}, roughness=1)"));
+            let wide = shape.0 > shape.1;
+            let (data, width) = sheet(&m);
+            let at = |x: usize, y: usize| {
+                let i = (y * width + x) * 3;
+                [data[i], data[i + 1], data[i + 2]]
+            };
+            // The tile panel is square and shows the longer side once, with its ends joined in
+            // the middle.
+            let lit = |k: usize| {
+                if wide {
+                    at(322 + k, 180)
+                } else {
+                    at(472, 30 + k)
+                }
+            };
+            assert!((20..140).all(|k| lit(k)[0] > 180), "{shape:?}");
+            assert!((160..280).all(|k| lit(k)[0] < 90), "{shape:?}");
+            assert_eq!(tiling(&m).0, repeat);
+            // The sphere shows the shorter side from pole to pole, and the other at that scale.
+            let turn = 0.5f32.sqrt();
+            for (x, y, right, down) in [(turn, 0.0, 0.25, 0.0), (0.0, -turn, 0.0, 0.25)] {
+                let (i, _) = sphere_hit(&m, x, y).unwrap();
+                let short = shape.0.min(shape.1) as f32;
+                let place = |size: usize, way: f32| (size as f32 * 0.5 + way * short) as usize;
+                let expected = (place(shape.0, right), place(shape.1, down));
+                assert!((i % shape.0).abs_diff(expected.0) <= 1, "{shape:?}: {i}");
+                assert!((i / shape.0).abs_diff(expected.1) <= 1, "{shape:?}: {i}");
+            }
+            // The first panel below is the albedo, in the proportions of the map.
+            let at = |x: usize, y: usize| at(14 + x, 30 + 300 + 24 + y);
+            let across = (0..).take_while(|&x| at(x, 6) != BACKGROUND).count();
+            let down = (0..).take_while(|&y| at(50, y) != BACKGROUND).count();
+            let shown = across as f32 / down as f32 * shape.1 as f32 / shape.0 as f32;
+            assert!((shown - 1.0).abs() < 0.03, "{across}x{down} for {shape:?}");
+            let far = if wide {
+                at(across * 3 / 4, 6)
+            } else {
+                at(50, down * 3 / 4)
+            };
+            assert_eq!(
+                (at(across / 4, down / 4), far),
+                ([0; 3], [255; 3]),
+                "{shape:?}"
+            );
+        }
+    }
+    #[test]
+    fn glow_is_round_on_every_map() {
+        for shape in [(64, 64), (128, 64), (64, 200), (600, 200)] {
+            let m = baked_on(
+                shape,
+                "pbr(albedo=0, emission=disc(0.04, 0.01), emission_strength=4)",
+            );
+            let lit = Lit::new(&m);
+            let short = shape.0.min(shape.1);
+            let at =
+                |x: usize, y: usize| lit.emitted(y % shape.1 * shape.0 + x % shape.0).unwrap()[0];
+            let middle = (shape.0 / 2, shape.1 / 2);
+            let near = short / 14;
+            let right = at(middle.0 + near, middle.1);
+            assert!(right > 0.02, "{shape:?}: {right}");
+            for other in [
+                at(middle.0 - 1 - near, middle.1),
+                at(middle.0, middle.1 + near),
+                at(middle.0, middle.1 - 1 - near),
+            ] {
+                assert!(
+                    (other / right - 1.0).abs() < 0.15,
+                    "{shape:?}: {right} {other}"
+                );
+            }
+            assert!(at(middle.0, middle.1 + short / 3) < 0.001, "{shape:?}");
+        }
     }
     fn lit_white() -> u8 {
         shade(&Lit::new(&baked("pbr(albedo=1)")), 0, [0.0, 0.0, 1.0])[0]
@@ -1018,7 +1187,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
                 "{name}"
             );
             let src = std::fs::read_to_string(root.join(format!("examples/{name}.tex"))).unwrap();
-            crate::render::bake(&compile(&src), 32).unwrap_or_else(|e| panic!("{name}: {e}"));
+            crate::render::bake(&compile(&src), 32, 32).unwrap_or_else(|e| panic!("{name}: {e}"));
         }
     }
 
@@ -1029,7 +1198,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
                 "include \"lib/aging.tex\" b = bricks(4, 2, 0.1, 0.1)
                  s = surface(albedo=b.id, height=b * 0.6, roughness=0.3) pbr({last})"
             );
-            crate::render::bake(&compile(&src), 64).unwrap().pixels
+            crate::render::bake(&compile(&src), 64, 64).unwrap().pixels
         };
         let plain = bake("s");
         for call in [
@@ -1059,7 +1228,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         };
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let write = |path: String, png: Vec<u8>| std::fs::write(root.join(path), png).unwrap();
-        let bake = |src: &str, size| crate::render::bake(&compile(src), size).unwrap();
+        let bake = |src: &str, size| crate::render::bake(&compile(src), size, size).unwrap();
         std::fs::create_dir_all(root.join("docs/gallery")).unwrap();
         std::fs::create_dir_all(root.join("docs/functions")).unwrap();
         std::thread::scope(|scope| {
