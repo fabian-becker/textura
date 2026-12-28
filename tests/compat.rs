@@ -51,6 +51,7 @@ fn programs_without_new_features_render_as_in_1_2_0() {
     .unwrap();
     let programs = [
         ("v1_2", include_str!("fixtures/v1_2.tex")),
+        ("v1_2_corners", include_str!("fixtures/v1_2_corners.tex")),
         example!("brick"),
         example!("foundry"),
         example!("marble"),
