@@ -1,5 +1,8 @@
 //! Seamless UV-space kernels shared by the graph sampler and neighborhood filters.
-use crate::lang::CellField;
+
+/// Random id, x, y and distance: what a pattern knows about the brick, tile or cell at a
+/// point. Indexed by `lang::Part`. Positions are measured from the center.
+pub(super) type Unit = [f32; 4];
 
 pub(super) fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9e3779b1)
@@ -26,18 +29,48 @@ pub(super) fn rectangular_noise(u: f32, v: f32, columns: i32, rows: i32, seed: u
     let (s, t) = (smooth(x.fract()), smooth(y.fract()));
     mix(mix(h(0, 0), h(1, 0), s), mix(h(0, 1), h(1, 1), s), t)
 }
-pub(super) fn brick_coords(u: f32, v: f32, r: i32, c: i32) -> (f32, f32) {
+/// Relief of staggered bricks. Gap and bevel are fractions of the row height.
+pub(super) fn bricks(
+    (u, v): (f32, f32),
+    (r, c): (i32, i32),
+    (gap, bevel): (f32, f32),
+    seed: u32,
+) -> (f32, Unit) {
     let y = v * r as f32;
-    (u * c as f32 + 0.5 * (y.floor() as i32 % 2) as f32, y)
+    let x = u * c as f32 + 0.5 * (y.floor() as i32 % 2) as f32;
+    let dx = (0.5 - (x.fract() - 0.5).abs()) * r as f32 / c as f32;
+    let dy = 0.5 - (y.fract() - 0.5).abs();
+    let id = hash(x as i32 % c, y as i32 % r, seed);
+    (
+        smooth((dx.min(dy) - gap * 0.5) / bevel),
+        [id, x.fract() - 0.5, y.fract() - 0.5, 0.0],
+    )
+}
+/// Relief of unstaggered tiles. Gap and bevel are fractions of the shorter tile side.
+pub(super) fn grid(
+    (u, v): (f32, f32),
+    (c, r): (i32, i32),
+    (gap, bevel): (f32, f32),
+    seed: u32,
+) -> (f32, Unit) {
+    let (width, height) = (1.0 / c as f32, 1.0 / r as f32);
+    let short = width.min(height);
+    let (x, y) = (u * c as f32, v * r as f32);
+    // Rounding can put a point just below 1 into cell c, which is cell 0 again.
+    let id = hash(x as i32 % c, y as i32 % r, seed ^ 0x6a09);
+    let (x, y) = (x.fract() - 0.5, y.fract() - 0.5);
+    let dx = (0.5 - x.abs()) * width / short;
+    let dy = (0.5 - y.abs()) * height / short;
+    (smooth((dx.min(dy) - gap * 0.5) / bevel), [id, x, y, 0.0])
 }
 
-// Distances use unwrapped neighbors, but the jitter and ID use wrapped
-// coordinates so a site's copies match on opposite edges.
-pub(super) fn cells(u: f32, v: f32, n: i32, seed: u32, field: CellField) -> f32 {
+// Distance to the border between the two nearest sites. Distances use unwrapped neighbors,
+// but the jitter and ID use wrapped coordinates so a site's copies match on opposite edges.
+pub(super) fn cells(u: f32, v: f32, n: i32, seed: u32) -> (f32, Unit) {
     let (x, y) = (u.rem_euclid(1.0) * n as f32, v.rem_euclid(1.0) * n as f32);
     let mut first = f32::INFINITY;
     let mut second = f32::INFINITY;
-    let mut id = 0.0;
+    let mut nearest = [0.0; 4];
     for j in (y as i32 - 2)..=(y as i32 + 2) {
         for i in (x as i32 - 2)..=(x as i32 + 2) {
             let h = |k| hash(i.rem_euclid(n), j.rem_euclid(n), seed ^ k);
@@ -47,17 +80,13 @@ pub(super) fn cells(u: f32, v: f32, n: i32, seed: u32, field: CellField) -> f32 
             if d < first {
                 second = first;
                 first = d;
-                id = h(0)
+                nearest = [h(0), -dx, -dy, d.sqrt()]
             } else if d < second {
                 second = d
             }
         }
     }
-    match field {
-        CellField::Id => id,
-        CellField::Distance => first.sqrt(),
-        CellField::Edge => second.sqrt() - first.sqrt(),
-    }
+    (second.sqrt() - first.sqrt(), nearest)
 }
 
 // A jittered, tapered line in each cell. Check neighbors so that lines can

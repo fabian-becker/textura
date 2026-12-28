@@ -4,7 +4,7 @@ use std::collections::HashMap;
 pub type Rgb = [f32; 3];
 type Id = usize;
 type Result<T> = std::result::Result<T, String>;
-const MAX_OPS: usize = 512;
+const MAX_OPS: usize = 1024;
 
 #[derive(Clone, Copy)]
 pub enum Op {
@@ -16,7 +16,9 @@ pub enum Op {
     Scratches(i32, f32, f32),
     Filter(Id, Filter),
     Bricks(i32, i32, f32, f32),
-    BrickId(i32, i32),
+    Grid(i32, i32, f32, f32),
+    /// Property of the brick, tile or cell that a pattern node has at this point.
+    Unit(Id, Part),
     Wave(i32, i32, Id),
     Mix(Id, Id, Id),
     Smooth(f32, f32, Id),
@@ -24,15 +26,19 @@ pub enum Op {
     Abs(Id),
     Min(Id, Id),
     Max(Id, Id),
+    /// Component-wise functions that are defined for every finite input.
+    Map(fn(f32) -> f32, Id),
+    Zip(fn(f32, f32) -> f32, Id, Id),
     Threshold(Id, Id),
     Checker(i32, i32),
     Dots(i32, i32, f32, f32),
-    Cells(i32, Option<(Id, Id)>, CellField),
+    Cells(i32, Option<(Id, Id)>),
     /// One ramp segment: the segments before it, the next stop, x and both positions.
     Ramp(Id, Id, Id, f32, f32),
     // Coordinate nodes hold a wrapped (u, v) for the generators that name them in `uvs`.
     Warp(Id, Id),
     Rotate(i32, i32),
+    At(Id, Id),
 }
 
 impl Op {
@@ -44,12 +50,17 @@ impl Op {
             | Op::Directional(..)
             | Op::Scratches(..)
             | Op::Bricks(..)
-            | Op::BrickId(..)
+            | Op::Grid(..)
             | Op::Checker(..)
             | Op::Dots(..)
-            | Op::Cells(_, None, _)
+            | Op::Cells(_, None)
             | Op::Rotate(..) => {}
-            Op::Wave(_, _, a) | Op::Smooth(_, _, a) | Op::Clamp(a) | Op::Abs(a) => f(a),
+            Op::Wave(_, _, a)
+            | Op::Smooth(_, _, a)
+            | Op::Clamp(a)
+            | Op::Abs(a)
+            | Op::Map(_, a)
+            | Op::Unit(a, _) => f(a),
             Op::Filter(a, filter) => {
                 f(a);
                 if let Filter::SlopeBlur(guide, _) = filter {
@@ -60,8 +71,10 @@ impl Op {
             | Op::Min(a, b)
             | Op::Max(a, b)
             | Op::Threshold(a, b)
-            | Op::Cells(_, Some((a, b)), _)
-            | Op::Warp(a, b) => {
+            | Op::Zip(_, a, b)
+            | Op::Cells(_, Some((a, b)))
+            | Op::Warp(a, b)
+            | Op::At(a, b) => {
                 f(a);
                 f(b)
             }
@@ -80,7 +93,7 @@ impl Op {
                 | Op::Directional(..)
                 | Op::Scratches(..)
                 | Op::Bricks(..)
-                | Op::BrickId(..)
+                | Op::Grid(..)
                 | Op::Wave(..)
                 | Op::Checker(..)
                 | Op::Dots(..)
@@ -99,11 +112,48 @@ pub enum Filter {
     SlopeBlur(Id, f32),
 }
 
+/// Index into the four numbers that patterns keep about a unit.
 #[derive(Clone, Copy)]
-pub enum CellField {
-    Edge,
-    Distance,
+pub enum Part {
     Id,
+    X,
+    Y,
+    /// Only voronoi: distance to the site.
+    Distance,
+}
+
+/// The functions below define what would otherwise be NaN or infinite, so that a program
+/// never has to guard them.
+fn root(x: f32) -> f32 {
+    x.max(0.0).sqrt()
+}
+fn power(x: f32, y: f32) -> f32 {
+    if x > 0.0 {
+        x.powf(y).min(f32::MAX)
+    } else {
+        (y == 0.0) as u8 as f32
+    }
+}
+/// Floored like the shader function: the result has the sign of `y`.
+fn modulo(x: f32, y: f32) -> f32 {
+    if y == 0.0 {
+        return 0.0;
+    }
+    let r = x % y;
+    if r != 0.0 && (r < 0.0) != (y < 0.0) {
+        r + y
+    } else {
+        r
+    }
+}
+pub fn arithmetic(op: char, l: f32, r: f32) -> f32 {
+    match op {
+        '+' => l + r,
+        '-' => l - r,
+        '*' => l * r,
+        '/' => l / r,
+        _ => unreachable!(),
+    }
 }
 
 // Surfaces lower to ordinary channel nodes; they don't allocate intermediate images.
@@ -133,6 +183,8 @@ pub struct Program {
     pub nodes: Vec<Op>,
     /// Coordinate node each node samples at. None is the pixel's own UV.
     pub uvs: Vec<Option<Id>>,
+    /// Source line of each node, for errors that only show up while rendering.
+    pub lines: Vec<usize>,
     pub seed: u32,
     pub albedo: Id,
     pub height: Id,
@@ -179,6 +231,7 @@ struct Parser<'a> {
     surfaces: HashMap<&'a str, Surface>,
     nodes: Vec<Op>,
     uvs: Vec<Option<Id>>,
+    lines: Vec<usize>,
     colors: Vec<bool>,
 }
 
@@ -219,15 +272,20 @@ pub fn compile(src: &str) -> Result<Program> {
         surfaces: HashMap::new(),
         nodes: vec![],
         uvs: vec![],
+        lines: vec![],
         colors: vec![],
     };
     p.program()
-        .map_err(|msg| format!("line {}: {msg}", p.tokens[p.pos.saturating_sub(1)].1))
+        .map_err(|msg| format!("line {}: {msg}", p.line()))
 }
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> &'a str {
         self.tokens[self.pos].0
+    }
+    /// Line of the token read last.
+    fn line(&self) -> usize {
+        self.tokens[self.pos.saturating_sub(1)].1
     }
     fn take(&mut self) -> Result<&'a str> {
         let t = self.peek();
@@ -266,20 +324,48 @@ impl<'a> Parser<'a> {
         if self.nodes.len() >= MAX_OPS {
             return Err(format!("limit of {MAX_OPS} operations exceeded"));
         }
+        let op = self.fold(op)?;
         let color = match op {
             Op::Color(_) => true,
             Op::Binary(_, a, b)
             | Op::Mix(a, b, _)
             | Op::Ramp(a, b, ..)
             | Op::Min(a, b)
-            | Op::Max(a, b) => self.colors[a] || self.colors[b],
-            Op::Clamp(a) | Op::Abs(a) => self.colors[a],
+            | Op::Max(a, b)
+            | Op::Zip(_, a, b) => self.colors[a] || self.colors[b],
+            Op::Clamp(a) | Op::Abs(a) | Op::Map(_, a) => self.colors[a],
             _ => false,
         };
         self.nodes.push(op);
         self.uvs.push(uv);
+        self.lines.push(self.line());
         self.colors.push(color);
         Ok(self.nodes.len() - 1)
+    }
+    /// Math on constants is done right away: its result can still be a count or a setting.
+    fn fold(&self, op: Op) -> Result<Op> {
+        let one = |a: Id| match self.nodes[a] {
+            Op::Number(n) => Some(n),
+            _ => None,
+        };
+        let both = |a, b| one(a).zip(one(b));
+        let value = match op {
+            Op::Binary(f, a, b) => both(a, b).map(|(a, b)| arithmetic(f, a, b)),
+            Op::Zip(f, a, b) => both(a, b).map(|(a, b)| f(a, b)),
+            Op::Min(a, b) => both(a, b).map(|(a, b)| a.min(b)),
+            Op::Max(a, b) => both(a, b).map(|(a, b)| a.max(b)),
+            Op::Map(f, a) => one(a).map(f),
+            Op::Abs(a) => one(a).map(f32::abs),
+            Op::Clamp(a) => one(a).map(|a| a.clamp(0.0, 1.0)),
+            _ => None,
+        };
+        match value {
+            Some(n) if !n.is_finite() => {
+                Err("the result of this constant math is too large".into())
+            }
+            Some(n) => Ok(Op::Number(n)),
+            None => Ok(op),
+        }
     }
     /// `src` evaluated at the coordinates of node `uv`. Copies the nodes that depend on
     /// position and shares the rest, so MAX_OPS also bounds nested warps.
@@ -332,6 +418,14 @@ impl<'a> Parser<'a> {
         } else {
             Err(format!("expected integer in {lo}..{hi}"))
         }
+    }
+    /// Gap between the units of a pattern and the width of the bevel beside it.
+    fn joint(&self, gap: Id, bevel: Id) -> Result<(f32, f32)> {
+        let (gap, bevel) = (self.constant(gap)?, self.constant(bevel)?);
+        if gap < 0.0 || bevel <= 0.0 || gap + 2.0 * bevel > 1.0 {
+            return Err("expected gap >= 0, bevel > 0 and gap + 2*bevel <= 1".into());
+        }
+        Ok((gap, bevel))
     }
     fn radius(&self, value: Id) -> Result<f32> {
         let r = self.constant(value)?;
@@ -397,6 +491,7 @@ impl<'a> Parser<'a> {
         Ok(Program {
             nodes: std::mem::take(&mut self.nodes),
             uvs: std::mem::take(&mut self.uvs),
+            lines: std::mem::take(&mut self.lines),
             seed,
             albedo,
             height,
@@ -685,21 +780,27 @@ impl<'a> Parser<'a> {
                 "opacity" => self.or_absent(s.opacity, OPAQUE)?,
                 field => return Err(format!("unknown surface channel '{field}'")),
             }
+        } else if let Some(&id) = self.vars.get(t) {
+            id
+        } else if t == "pi" {
+            self.push(Op::Number(std::f32::consts::PI))?
         } else {
-            *self
-                .vars
-                .get(t)
-                .ok_or_else(|| format!("unknown variable or token '{t}'"))?
+            return Err(format!("unknown variable or token '{t}'"));
         };
         if self.eat(".") {
             let field = self.take()?;
-            let op = match (self.nodes[left], field) {
-                (Op::Bricks(r, c, _, _), "id") => Op::BrickId(r, c),
-                (Op::Cells(n, warp, _), "id") => Op::Cells(n, warp, CellField::Id),
-                (Op::Cells(n, warp, _), "distance") => Op::Cells(n, warp, CellField::Distance),
-                _ => return Err(format!("unsupported field '.{field}'")),
+            let part = match (self.nodes[left], field) {
+                (Op::Bricks(..) | Op::Grid(..) | Op::Cells(..), "id") => Part::Id,
+                (Op::Bricks(..) | Op::Grid(..) | Op::Cells(..), "x") => Part::X,
+                (Op::Bricks(..) | Op::Grid(..) | Op::Cells(..), "y") => Part::Y,
+                (Op::Cells(..), "distance") => Part::Distance,
+                _ => {
+                    return Err(format!(
+                        "no '.{field}' here: bricks, grid and voronoi have .id, .x and .y, voronoi also .distance"
+                    ));
+                }
             };
-            left = self.push_at(op, self.uvs[left])?;
+            left = self.push(Op::Unit(left, part))?;
         }
         loop {
             let prec = match self.peek() {
@@ -748,6 +849,18 @@ impl<'a> Parser<'a> {
                 let uv = self.push(Op::Rotate(x, y))?;
                 return self.resample(src, uv);
             }
+            ("at", &[src, x, y]) => {
+                let uv = self.push(Op::At(self.scalar(x)?, self.scalar(y)?))?;
+                return self.resample(src, uv);
+            }
+            ("pow", &[x, y]) => Op::Zip(power, x, y),
+            ("mod", &[x, y]) => Op::Zip(modulo, x, y),
+            ("atan2", &[y, x]) => Op::Zip(f32::atan2, self.scalar(y)?, self.scalar(x)?),
+            ("sqrt", &[x]) => Op::Map(root, x),
+            ("floor", &[x]) => Op::Map(f32::floor, x),
+            ("fract", &[x]) => Op::Map(|x| x - x.floor(), x),
+            ("sin", &[x]) => Op::Map(f32::sin, x),
+            ("cos", &[x]) => Op::Map(f32::cos, x),
             ("ramp", &[x, ref stops @ ..]) if stops.len() >= 4 && stops.len() % 2 == 0 => {
                 return self.ramp(x, stops);
             }
@@ -786,11 +899,20 @@ impl<'a> Parser<'a> {
                 if rows % 2 != 0 {
                     return Err("staggered bricks require even rows to tile".into());
                 }
-                let (gap, bevel) = (self.constant(m)?, self.constant(b)?);
-                if gap < 0.0 || bevel <= 0.0 || gap + 2.0 * bevel > 1.0 {
-                    return Err("expected gap >= 0, bevel > 0 and gap + 2*bevel <= 1".into());
-                }
+                let (gap, bevel) = self.joint(m, b)?;
                 Op::Bricks(rows, self.integer(c, 1, 512)?, gap, bevel)
+            }
+            ("grid", &[c, r, ref shape @ ..]) if matches!(shape.len(), 0 | 2) => {
+                let (gap, bevel) = match shape {
+                    &[gap, bevel] => self.joint(gap, bevel)?,
+                    _ => (0.0, 0.5),
+                };
+                Op::Grid(
+                    self.integer(c, 1, 512)?,
+                    self.integer(r, 1, 512)?,
+                    gap,
+                    bevel,
+                )
             }
             ("wave", &[x, y, p]) => Op::Wave(
                 self.integer(x, -4096, 4096)?,
@@ -824,11 +946,10 @@ impl<'a> Parser<'a> {
                 }
                 Op::Dots(self.integer(x, 1, 4096)?, self.integer(y, 1, 4096)?, r, f)
             }
-            ("voronoi", &[s]) => Op::Cells(self.integer(s, 1, 4096)?, None, CellField::Edge),
+            ("voronoi", &[s]) => Op::Cells(self.integer(s, 1, 4096)?, None),
             ("voronoi", &[s, x, y]) => Op::Cells(
                 self.integer(s, 1, 4096)?,
                 Some((self.scalar(x)?, self.scalar(y)?)),
-                CellField::Edge,
             ),
             _ => {
                 return Err(format!(

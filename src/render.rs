@@ -1,22 +1,53 @@
 mod filters;
 mod patterns;
 
-use crate::lang::{Alpha, Filter, Op, Program, Rgb};
+use crate::lang::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use filters::Field;
-use patterns::{brick_coords, cells, hash, mix, noise, rectangular_noise, scratches, smooth};
+use patterns::{Unit, bricks, cells, grid, mix, noise, rectangular_noise, scratches, smooth};
 use std::{f32::consts::TAU, thread};
+
+/// A node to evaluate for each pixel, or to look up in its raster.
+#[derive(Clone, Copy)]
+struct Step {
+    node: usize,
+    cached: bool,
+}
+/// Results of the nodes at one pixel. Pattern nodes also fill in their unit.
+struct State {
+    values: Vec<Rgb>,
+    units: Vec<Unit>,
+}
+impl State {
+    fn new(program: &Program) -> Self {
+        Self {
+            values: vec![[0.0; 3]; program.nodes.len()],
+            units: vec![[0.0; 4]; program.nodes.len()],
+        }
+    }
+}
 
 impl Program {
     // Trace backwards from just the requested channels. A previously rasterized
     // input becomes a leaf; unrelated generators are skipped on filter passes.
-    fn plan(&self, roots: &[usize], fields: &[Option<Field>]) -> Vec<usize> {
+    fn plan(&self, roots: &[usize], fields: &[Option<Field>]) -> Vec<Step> {
         let mut needed = vec![false; self.nodes.len()];
+        // A raster holds values only: a node whose unit is asked for has to run again.
+        let mut whole = needed.clone();
+        let mut steps = Vec::new();
         for &root in roots {
             needed[root] = true
         }
         for (i, mut node) in self.nodes.iter().copied().enumerate().rev() {
-            if !needed[i] || fields[i].is_some() {
+            if !needed[i] {
                 continue;
+            }
+            let cached = fields[i].is_some() && !whole[i];
+            steps.push(Step { node: i, cached });
+            if cached {
+                continue;
+            }
+            if let Op::Unit(pattern, _) = node {
+                whole[pattern] = true
             }
             let is_filter = matches!(node, Op::Filter(..));
             node.each_input(|&mut a| {
@@ -29,38 +60,38 @@ impl Program {
                 needed[uv] = true
             }
         }
-        (0..needed.len()).filter(|&i| needed[i]).collect()
+        steps.reverse();
+        steps
     }
     fn sample(
         &self,
         (u, v): (f32, f32),
         index: usize,
-        steps: &[usize],
+        steps: &[Step],
         fields: &[Option<Field>],
-        values: &mut [Rgb],
+        State { values, units }: &mut State,
     ) -> Result<(), String> {
         let wrap = |x: f32| x.rem_euclid(1.0);
         let (u, v) = (wrap(u), wrap(v));
-        for &i in steps {
-            if let Some(field) = &fields[i] {
+        for &Step { node: i, cached } in steps {
+            if let Some(field) = fields[i].as_ref().filter(|_| cached) {
                 values[i] = [field.data[index]; 3];
                 continue;
             }
             let node = self.nodes[i];
             let (u, v) = self.uvs[i].map_or((u, v), |uv| (values[uv][0], values[uv][1]));
+            let mut pattern = |(relief, unit): (f32, Unit)| {
+                units[i] = unit;
+                [relief; 3]
+            };
             let val = match node {
                 Op::Number(n) => [n; 3],
                 Op::Color(c) => c,
-                Op::Binary(op, a, b) => std::array::from_fn(|k| {
-                    let (l, r) = (values[a][k], values[b][k]);
-                    match op {
-                        '+' => l + r,
-                        '-' => l - r,
-                        '*' => l * r,
-                        '/' => l / r,
-                        _ => unreachable!(),
-                    }
-                }),
+                Op::Binary(op, a, b) => {
+                    std::array::from_fn(|k| arithmetic(op, values[a][k], values[b][k]))
+                }
+                Op::Map(f, a) => values[a].map(f),
+                Op::Zip(f, a, b) => std::array::from_fn(|k| f(values[a][k], values[b][k])),
                 Op::Directional(x, y) => [rectangular_noise(u, v, x, y, self.seed); 3],
                 Op::Scratches(n, w, a) => [scratches(u, v, n, w, a, self.seed); 3],
                 Op::Filter(source, filter) => {
@@ -80,15 +111,12 @@ impl Program {
                     [value / sum; 3]
                 }
                 Op::Bricks(r, c, gap, bevel) => {
-                    let (x, y) = brick_coords(u, v, r, c);
-                    let dx = (0.5 - (x.fract() - 0.5).abs()) * r as f32 / c as f32;
-                    let dy = 0.5 - (y.fract() - 0.5).abs();
-                    [smooth((dx.min(dy) - gap * 0.5) / bevel); 3]
+                    pattern(bricks((u, v), (r, c), (gap, bevel), self.seed))
                 }
-                Op::BrickId(r, c) => {
-                    let (x, y) = brick_coords(u, v, r, c);
-                    [hash(x as i32 % c, y as i32 % r, self.seed); 3]
+                Op::Grid(c, r, gap, bevel) => {
+                    pattern(grid((u, v), (c, r), (gap, bevel), self.seed))
                 }
+                Op::Unit(a, part) => [units[a][part as usize]; 3],
                 Op::Wave(x, y, p) => {
                     [0.5 + 0.5 * (TAU * (u * x as f32 + v * y as f32 + values[p][0])).sin(); 3]
                 }
@@ -113,11 +141,11 @@ impl Program {
                     let dy = (v * y as f32).fract() - 0.5;
                     [smooth((r - (dx * dx + dy * dy).sqrt()) / f); 3]
                 }
-                Op::Cells(n, warp, field) => {
+                Op::Cells(n, warp) => {
                     let (dx, dy) = warp
                         .map(|(a, b)| (values[a][0], values[b][0]))
                         .unwrap_or_default();
-                    [cells(u + dx, v + dy, n, self.seed, field); 3]
+                    pattern(cells(u + dx, v + dy, n, self.seed))
                 }
                 Op::Ramp(a, b, x, lo, hi) => {
                     let t = ((values[x][0] - lo) / (hi - lo)).clamp(0.0, 1.0);
@@ -128,11 +156,12 @@ impl Program {
                     let (x, y) = (x as f32, y as f32);
                     [x * u + y * v, x * v - y * u, 0.0].map(wrap)
                 }
+                Op::At(x, y) => [values[x][0] + 0.5, values[y][0] + 0.5, 0.0].map(wrap),
             };
             if !val.iter().all(|n| n.is_finite()) {
                 return Err(format!(
-                    "non-finite result at operation {} (u={u}, v={v})",
-                    i + 1
+                    "line {}: the result is not a finite number at u={u}, v={v}; divide by max(x, 0.001) where x can be 0",
+                    self.lines[i]
                 ));
             }
             values[i] = val;
@@ -213,12 +242,12 @@ fn raster<T: Default + Clone + Send>(
         let mut jobs = Vec::new();
         for (part, block) in pixels.chunks_mut(chunk).enumerate() {
             jobs.push(scope.spawn(move || -> Result<(), String> {
-                let mut values = vec![[0.0; 3]; program.nodes.len()];
+                let mut state = State::new(program);
                 for (offset, pixel) in block.iter_mut().enumerate() {
                     let i = part * chunk + offset;
                     let uv = |x: usize| (x as f32 + 0.5) / size as f32;
-                    program.sample((uv(i % size), uv(i / size)), i, steps, fields, &mut values)?;
-                    *pixel = collect(&values);
+                    program.sample((uv(i % size), uv(i / size)), i, steps, fields, &mut state)?;
+                    *pixel = collect(&state.values);
                 }
                 Ok(())
             }));
@@ -250,8 +279,8 @@ pub fn bake(program: &Program, size: usize) -> Result<Maps, String> {
     roots.extend(program.opacity.map(|(mask, _)| mask));
     let mut fields: Vec<Option<Field>> = (0..program.nodes.len()).map(|_| None).collect();
     let mut inputs = std::collections::BTreeSet::new();
-    for i in program.plan(&roots, &fields) {
-        if let Op::Filter(src, f) = program.nodes[i] {
+    for step in program.plan(&roots, &fields) {
+        if let Op::Filter(src, f) = program.nodes[step.node] {
             inputs.insert(src);
             if let Filter::SlopeBlur(guide, _) = f {
                 inputs.insert(guide);

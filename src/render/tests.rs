@@ -1,5 +1,5 @@
 use super::*;
-use crate::lang::{Alpha, CellField, compile};
+use crate::lang::{Alpha, Part, compile};
 #[test]
 fn recipe_periodicity() {
     for src in [
@@ -10,16 +10,21 @@ fn recipe_periodicity() {
         include_str!("../../examples/paint.tex"),
     ] {
         let program = compile(src).unwrap();
-        let mut values = vec![[0.0; 3]; program.nodes.len()];
-        let steps: Vec<_> = (0..program.nodes.len()).collect();
-        let fields: Vec<_> = steps.iter().map(|_| None).collect();
+        let mut state = State::new(&program);
+        let fields: Vec<_> = program.nodes.iter().map(|_| None).collect();
+        let steps: Vec<_> = (0..program.nodes.len())
+            .map(|node| Step {
+                node,
+                cached: false,
+            })
+            .collect();
         for i in 0..64 {
             let u = (i as f32 + 0.5) / 64.0;
             let mut sample = |x, y| {
                 program
-                    .sample((x, y), 0, &steps, &fields, &mut values)
+                    .sample((x, y), 0, &steps, &fields, &mut state)
                     .unwrap();
-                program.pixel(&values)
+                program.pixel(&state.values)
             };
             assert_eq!(sample(u, 0.375), sample(u - 1.0, 1.375));
         }
@@ -92,14 +97,14 @@ fn seeded_wear_and_presets() {
         assert!(a.has_ao && a.pixels.iter().any(|p| p.ao < 250));
     }
     let p = compile("pbr(albedo=scratches(5,0.15,32),height=directional_noise(2,32))").unwrap();
-    let mut v = vec![[0.0; 3]; p.nodes.len()];
+    let mut state = State::new(&p);
     let fields: Vec<_> = p.nodes.iter().map(|_| None).collect();
     let steps = p.plan(&[p.albedo, p.height], &fields);
     for i in 0..64 {
         let t = i as f32 / 64.0;
         let mut sample = |uv| {
-            p.sample(uv, 0, &steps, &fields, &mut v).unwrap();
-            p.pixel(&v)
+            p.sample(uv, 0, &steps, &fields, &mut state).unwrap();
+            p.pixel(&state.values)
         };
         assert_eq!(sample((t, 0.25)), sample((t - 1.0, 1.25)));
     }
@@ -214,10 +219,13 @@ fn emission_and_opacity_errors() {
 
 #[test]
 fn cells_are_continuous_across_both_seams() {
-    for field in [CellField::Edge, CellField::Distance] {
+    for part in [None, Some(Part::X), Some(Part::Y), Some(Part::Distance)] {
         for i in 0..64 {
             let v = i as f32 / 64.0;
-            let sample = |x, y| cells(x, y, 9, 47, field);
+            let sample = |x, y| {
+                let (edge, unit) = cells(x, y, 9, 47);
+                part.map_or(edge, |part| unit[part as usize])
+            };
             assert!((sample(0.0, v) - sample(0.999999, v)).abs() < 0.00005);
             assert!((sample(v, 0.0) - sample(v, 0.999999)).abs() < 0.00005);
         }
@@ -272,16 +280,20 @@ fn at(field: &str, uv: (f32, f32)) -> f32 {
     let p = compile(&format!("seed=3 pbr(albedo=0, height={field})")).unwrap();
     let fields: Vec<_> = p.nodes.iter().map(|_| None).collect();
     let steps = p.plan(&[p.height], &fields);
-    let mut values = vec![[0.0; 3]; p.nodes.len()];
-    p.sample(uv, 0, &steps, &fields, &mut values).unwrap();
-    values[p.height][0]
+    let mut state = State::new(&p);
+    p.sample(uv, 0, &steps, &fields, &mut state).unwrap();
+    state.values[p.height][0]
 }
-const GENERATORS: [&str; 9] = [
+const GENERATORS: [&str; 13] = [
     "noise(5)",
     "fbm(4,3)",
     "directional_noise(3,9)",
     "scratches(5,0.15,32)",
     "bricks(6,3,0.05,0.1)",
+    "grid(3,5)",
+    "grid(4,3,0.1,0.2)",
+    "abs(bricks(6,3,0.05,0.1).x)",
+    "cos(atan2(grid(2,2).y,grid(2,2).x)*3)*(0.5-max(abs(grid(2,2).x),abs(grid(2,2).y)))",
     "voronoi(5)",
     "voronoi(5,0.01,0.02).distance",
     "dots(4,3,0.4,0.2)",
@@ -346,6 +358,139 @@ fn warp_and_rotate_move_whole_subgraphs() {
     assert_ne!(row(0), row(16));
 }
 #[test]
+fn units_have_an_id_and_centered_coordinates() {
+    // Cell 2, 1 of a 4x5 grid, a quarter from its left and a tenth from its top edge.
+    let uv = (2.25 / 4.0, 1.1 / 5.0);
+    for (field, value) in [
+        ("grid(4,5).x", -0.25),
+        ("grid(4,5).y", -0.4),
+        // The second row of bricks is shifted by half a brick.
+        ("bricks(10,4,0,0.1).x", -0.25),
+        ("bricks(4,4,0,0.1).y", 0.38),
+        // Gap and bevel count from the shorter side: 0.25 cells of 1/5 from the edge.
+        ("grid(4,5,0.25,0.25)", 0.0),
+        ("grid(4,1,0.25,0.25)", patterns::smooth(0.5)),
+    ] {
+        assert!((at(field, uv) - value).abs() < 0.0001, "{field}");
+    }
+    for pattern in [
+        "grid(4,4)",
+        "bricks(4,4,0,0.1)",
+        "voronoi(4)",
+        "rotate(grid(4,4),1,2)",
+    ] {
+        let id = |uv| at(&format!("{pattern}.id"), uv);
+        assert!((0.0..1.0).contains(&id((0.4, 0.4))), "{pattern}");
+        assert_ne!(id((0.4, 0.4)), id((0.9, 0.4)), "{pattern}");
+    }
+    let id = |uv| at("grid(4,4).id", uv);
+    assert_eq!(id((0.26, 0.26)), id((0.49, 0.49)));
+    // x and y of a voronoi cell point away from its site.
+    let [x, y, distance] = ["x", "y", "distance"].map(|f| at(&format!("voronoi(4).{f}"), uv));
+    assert!((x.hypot(y) - distance).abs() < 0.0001);
+
+    // A pattern that a filter has rasterized still knows its units.
+    let render = |height: &str| {
+        let src = format!("p=voronoi(5) pbr(albedo=p.id,height={height},roughness=p.x+0.5)");
+        bake(&compile(&src).unwrap(), 32).unwrap().pixels
+    };
+    for (a, b) in render("erode(p,0.05)+p").iter().zip(render("p")) {
+        assert_eq!((a.albedo, a.roughness), (b.albedo, b.roughness));
+    }
+}
+#[test]
+fn at_reads_a_field_at_given_coordinates() {
+    let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.0001, "{what}: {a} {b}");
+    let uv = (0.3, 0.6);
+    for f in GENERATORS {
+        let here = format!("p=grid(1,1) pbr(albedo=0,height=at({f},p.x,p.y))");
+        assert!(compile(&here).is_ok(), "{f}");
+        near(
+            at(&format!("at({f},grid(1,1).x,grid(1,1).y)"), uv),
+            at(f, uv),
+            f,
+        );
+        // 0, 0 is the center of the tile and the coordinates wrap.
+        near(
+            at(&format!("at({f},0.25,-1.125)"), uv),
+            at(f, (0.75, 0.375)),
+            f,
+        );
+        // A move around at() moves the coordinates it was given.
+        let moved = format!("warp(at({f},grid(2,2).x,grid(2,2).y),0.25,0.125)");
+        near(at(&moved, uv), at(f, (0.1, 0.45)), &moved);
+    }
+}
+#[test]
+fn math_is_defined_everywhere_and_folds_constants() {
+    for (math, value) in [
+        ("sqrt(X)", [0.0, 1.5]),
+        ("floor(X)", [-3.0, 2.0]),
+        ("fract(X)", [0.75, 0.25]),
+        ("mod(X,1.5)", [0.75, 0.75]),
+        ("mod(X,-1.5)", [-0.75, -0.75]),
+        ("mod(X,0)", [0.0, 0.0]),
+        ("pow(X,2)", [0.0, 5.0625]),
+        ("pow(X,0)", [1.0, 1.0]),
+        ("pow(X,-1)", [0.0, 1.0 / 2.25]),
+        ("sin(X*2*pi)", [-1.0, 1.0]),
+        ("cos(X*pi)", [0.5f32.sqrt(), 0.5f32.sqrt()]),
+        ("atan2(X,0)", [-1.5707964, 1.5707964]),
+        ("atan2(0,0)", [0.0, 0.0]),
+    ] {
+        for (x, expected) in ["(0-2.25)", "2.25"].into_iter().zip(value) {
+            // The same result from a constant and from a field.
+            for x in [x.to_string(), format!("({x}+0*noise(2))")] {
+                let src = math.replace('X', &x);
+                let got = at(&src, (0.0, 0.0));
+                assert!((got - expected).abs() < 0.0001, "{src}: {got}");
+            }
+        }
+    }
+    // Components of colors are treated one by one.
+    let color = "pbr(albedo=pow(\"#ff8000\",2)*fract(1.5))";
+    let m = bake(&compile(color).unwrap(), 16).unwrap();
+    assert_eq!(m.pixels[0].albedo, [128, 32, 0]);
+    // Results of constant math are constants.
+    for src in [
+        "n=2*3 pbr(albedo=noise(n+1))",
+        "pbr(albedo=bricks(floor(6.5),max(3,2),abs(-0.1),0.2/2))",
+        "pbr(albedo=ramp(0.5,0.1+0.1,0,sqrt(0.25),1),strength=pow(0.1,2))",
+    ] {
+        assert!(compile(src).is_ok(), "{src}");
+    }
+    // pi is a name like any other, so older programs may define their own.
+    let own = "pi=0.2 pbr(albedo=pi)";
+    let m = bake(&compile(own).unwrap(), 16).unwrap();
+    assert_eq!(m.pixels[0].albedo, [51; 3]);
+}
+#[test]
+fn coordinate_and_math_errors() {
+    for (field, message) in [
+        ("grid(0,4)", "integer in 1..512"),
+        ("grid(4,4,0.5,0.3)", "gap + 2*bevel"),
+        ("grid(4,4,0.1)", "argument count"),
+        ("noise(4).x", "bricks, grid and voronoi"),
+        ("grid(4,4).distance", "bricks, grid and voronoi"),
+        ("at(noise(4),\"#ffffff\",0)", "scalar"),
+        ("at(erode(noise(4),0.1),0,0)", "their input"),
+        ("atan2(\"#ffffff\",1)", "scalar"),
+        ("noise(5/2)", "integer"),
+        ("pow(10,30)*pow(10,30)", "too large"),
+    ] {
+        let error = compile(&format!("pbr(\n\nalbedo={field})")).err().unwrap();
+        assert!(error.contains(message), "{field}: {error}");
+        assert!(error.starts_with("line 3: "), "{error}");
+    }
+    // Problems that depend on the position name the line as well.
+    let p = compile("a = noise(4)\nb = 1 / (a - a)\npbr(albedo=b)").unwrap();
+    let error = bake(&p, 16).err().unwrap();
+    assert!(
+        error.starts_with("line 2: ") && error.contains("max(x"),
+        "{error}"
+    );
+}
+#[test]
 fn ramps_interpolate_between_stops() {
     let ramp = |x: &str| at(&format!("ramp({x}, -0.5, 0.2, 0.5, 0.6, 1, 0)"), (0.0, 0.0));
     for (x, y) in [
@@ -387,7 +532,7 @@ fn move_ramp_and_tint_errors() {
         format!("{s} a{}=warp(a{i},a{i},0)", i + 1)
     });
     let error = compile(&format!("{nested} pbr(albedo=a20)")).err().unwrap();
-    assert!(error.contains("512"), "{error}");
+    assert!(error.contains("1024"), "{error}");
 }
 #[test]
 fn reference_programs_render() {

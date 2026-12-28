@@ -14,7 +14,8 @@ Optional seed (u32), then immutable assignments in dependency order, then one pb
 No semicolons. Use // comments, "#RRGGBB" colors, 0.5 not .5, + - * / and parentheses.
 Scalar fields broadcast to RGB; operators are component-wise and RGB math uses the
 encoded color numbers. Generator counts and settings are literal constants or
-variables bound to literals. Noise and pattern fields repeat across the UV tile.
+variables bound to literals, or math on them. Noise and pattern fields repeat across the
+UV tile.
 
 ## Recipe: avoid flat, plastic results
 
@@ -25,7 +26,7 @@ seed = 4
 wobble = (fbm(30, 3) - 0.5) * 0.012
 b = warp(bricks(12, 4, 0.09, 0.09), wobble, wobble)   // 1. uneven outlines
 grain = warp(fbm(12, 6), b.id * 9, b.id * 5)          // 2. different grain per brick
-pick = wave(0, 0, b.id * 97)                          //    second random value per brick
+pick = fract(b.id * 97)                               //    second random value per brick
 h = b * (0.5 + pick * 0.15 + grain * 0.3)
 clay = ramp(b.id, 0, "#402a28", 0.15, "#74382b", 0.6, "#a04c34", 1, "#c98d62")  // 3.
 face = mix("#9a8f7e", clay * ramp(grain, 0.25, 0.65, 0.75, 1.25), b)
@@ -49,7 +50,7 @@ pbr(albedo=mix(mix(face, "#cf9a78", wear * 0.6), "#2b2622", dirt), height=h,
 
 ## Reference
 
-Limits: source up to 64 KiB, 512 graph nodes including constants and defaults.
+Limits: source up to 64 KiB, 1024 graph nodes including constants and defaults.
 Sizes: 16..4096 pixels square (default 256); use a few pixels per smallest feature.
 Noise calls with identical inputs share the same pattern. Values clamp to 0..1
 at export.
@@ -87,11 +88,22 @@ at export.
   0 < r <= 0.25 in tile widths. Neighborhoods wrap on both axes; a radius below
   one pixel loses detail. At most 16 input fields or 512 MiB cached (a 4096²
   field takes 64 MiB).
-- bricks(evenRows, columns, gap, bevel): relief; b.id for per-brick variation.
-  Rows 2..512, columns 1..512. Gap >= 0, bevel > 0, gap + 2*bevel <= 1.
+- bricks(evenRows, columns, gap, bevel): relief of staggered bricks.
+  grid(columns, rows, gap, bevel): aligned tiles; without gap and bevel a slope from each edge
+  to the center. Counts 1..512, gap >= 0, bevel > 0, gap + 2*bevel <= 1, in row heights
+  (grid: in shorter tile sides).
 - voronoi(scale) or voronoi(scale, dx, dy) with scalar UV offsets. Returns
-  F2-F1 in cell units (zero on borders); c.id is a seeded per-cell value and
-  c.distance is distance to nearest site. Scale 1..4096.
+  F2-F1 in cell units (zero on borders); c.distance is distance to nearest site.
+  Scale 1..4096.
+- Each brick, tile or cell has p.id, a random 0..1, and its own coordinates p.x (right)
+  and p.y (down), -0.5..0.5 from its center (voronoi: cell units from the site). Shapes drawn
+  with them always tile; there is no raw UV. Example, a flower on every tile:
+  p = grid(4,4)  r = sqrt(p.x*p.x + p.y*p.y)  a = atan2(p.y, p.x)
+  flower = smoothstep(0, 0.02, 0.3 + 0.1*cos(a*6) - r)
+- at(field, x, y): the field at that point, counted from the tile center in tile widths.
+  at(fbm(6,4), p.x*0.5 + p.id*9, p.y*0.5) gives every unit its own grain along its own axes.
+- pow(x,y), sqrt(x), floor(x), fract(x), mod(x,y), sin(x), cos(x), atan2(y,x), pi. Angles are
+  radians. A negative x counts as 0 in pow and sqrt; mod(x,0) and pow(0,-1) are 0.
 - checker(evenColumns, evenRows), dots(columns, rows, radius, feather):
   counts 1..4096, 0 < feather <= radius <= 0.5 in cell units.
 - wave(x, y, phase): integer frequencies -4096..4096, scalar phase in turns.
