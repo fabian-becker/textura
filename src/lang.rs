@@ -17,6 +17,10 @@ pub enum Op {
     Filter(Id, Filter),
     Bricks(i32, i32, f32, f32),
     Grid(i32, i32, f32, f32),
+    /// Columns and rows, then gap and bevel.
+    Hexagons(i32, i32, f32, f32),
+    /// Repeats across the tile and the length of a plank in widths, then gap and bevel.
+    Herringbone(i32, i32, f32, f32),
     /// Property of the brick, tile or cell that a pattern node has at this point.
     Unit(Id, Part),
     Wave(i32, i32, Id),
@@ -55,6 +59,8 @@ impl Op {
             | Op::Scratches(..)
             | Op::Bricks(..)
             | Op::Grid(..)
+            | Op::Hexagons(..)
+            | Op::Herringbone(..)
             | Op::Checker(..)
             | Op::Dots(..)
             | Op::Shape(..)
@@ -100,6 +106,8 @@ impl Op {
                 | Op::Scratches(..)
                 | Op::Bricks(..)
                 | Op::Grid(..)
+                | Op::Hexagons(..)
+                | Op::Herringbone(..)
                 | Op::Wave(..)
                 | Op::Checker(..)
                 | Op::Dots(..)
@@ -183,6 +191,18 @@ fn modulo(x: f32, y: f32) -> f32 {
     } else {
         r
     }
+}
+/// Columns and rows of hexagons for about `n` across the tile. Rows are even, as every other
+/// one is shifted, so few counts are close to regular: 5x6, 7x8, 9x10, 10x12, 12x14 and on.
+fn hexagon_counts(n: i32) -> (i32, i32) {
+    const MAX_STRETCH: f32 = 0.04;
+    let rows = |columns: i32| (columns as f32 / 3f32.sqrt()).round() * 2.0;
+    let stretch = |columns: i32| rows(columns) * 0.75f32.sqrt() / columns as f32 - 1.0;
+    let columns = (0..)
+        .flat_map(|step| [n - step, n + step])
+        .find(|&columns| columns > 0 && stretch(columns).abs() < MAX_STRETCH)
+        .unwrap();
+    (columns, rows(columns) as i32)
 }
 pub fn arithmetic(op: char, l: f32, r: f32) -> f32 {
     match op {
@@ -478,6 +498,14 @@ impl<'a> Parser<'a> {
             return Err("expected gap >= 0, bevel > 0 and gap + 2*bevel <= 1".into());
         }
         Ok((gap, bevel))
+    }
+    /// The optional gap and bevel at the end of a call. Without them the relief is a slope
+    /// from each edge to the center.
+    fn edges(&self, args: &[Id]) -> Result<(f32, f32)> {
+        match args {
+            &[gap, bevel] => self.joint(gap, bevel),
+            _ => Ok((0.0, 0.5)),
+        }
     }
     fn within(&self, name: &str, value: Id, most: f32) -> Result<f32> {
         let n = self.constant(value)?;
@@ -857,7 +885,12 @@ impl<'a> Parser<'a> {
             let field = self.take()?;
             let units = matches!(
                 self.nodes[left],
-                Op::Bricks(..) | Op::Grid(..) | Op::Cells(..) | Op::Scatter(_)
+                Op::Bricks(..)
+                    | Op::Grid(..)
+                    | Op::Hexagons(..)
+                    | Op::Herringbone(..)
+                    | Op::Cells(..)
+                    | Op::Scatter(_)
             );
             let part = match (self.nodes[left], field) {
                 (_, "id") if units => Part::Id,
@@ -866,8 +899,8 @@ impl<'a> Parser<'a> {
                 (Op::Cells(..), "distance") | (Op::Scatter(_), "mask") => Part::Extra,
                 _ => {
                     return Err(format!(
-                        "no '.{field}' here: bricks, grid, voronoi and scatter have .id, .x and .y; \
-                         voronoi also has .distance, scatter .mask"
+                        "no '.{field}' here: bricks, grid, hexagons, herringbone, voronoi and scatter \
+                         have .id, .x and .y; voronoi also has .distance, scatter .mask"
                     ));
                 }
             };
@@ -1055,17 +1088,20 @@ impl<'a> Parser<'a> {
                 let (gap, bevel) = self.joint(m, b)?;
                 Op::Bricks(rows, self.integer(c, 1, 512)?, gap, bevel)
             }
-            ("grid", &[c, r, ref shape @ ..]) if matches!(shape.len(), 0 | 2) => {
-                let (gap, bevel) = match shape {
-                    &[gap, bevel] => self.joint(gap, bevel)?,
-                    _ => (0.0, 0.5),
-                };
-                Op::Grid(
-                    self.integer(c, 1, 512)?,
-                    self.integer(r, 1, 512)?,
-                    gap,
-                    bevel,
-                )
+            ("grid", &[c, r, ref edges @ ..]) if matches!(edges.len(), 0 | 2) => {
+                let (c, r) = (self.integer(c, 1, 512)?, self.integer(r, 1, 512)?);
+                let (gap, bevel) = self.edges(edges)?;
+                Op::Grid(c, r, gap, bevel)
+            }
+            ("hexagons", &[n, ref edges @ ..]) if matches!(edges.len(), 0 | 2) => {
+                let (c, r) = hexagon_counts(self.integer(n, 1, 512)?);
+                let (gap, bevel) = self.edges(edges)?;
+                Op::Hexagons(c, r, gap, bevel)
+            }
+            ("herringbone", &[n, ratio, ref edges @ ..]) if matches!(edges.len(), 0 | 2) => {
+                let (n, ratio) = (self.integer(n, 1, 64)?, self.integer(ratio, 2, 16)?);
+                let (gap, bevel) = self.edges(edges)?;
+                Op::Herringbone(n, ratio, gap, bevel)
             }
             ("wave", &[x, y, p]) => Op::Wave(
                 self.integer(x, -4096, 4096)?,

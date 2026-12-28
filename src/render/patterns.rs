@@ -66,6 +66,66 @@ pub(super) fn grid(
     (smooth((dx.min(dy) - gap * 0.5) / bevel), [id, x, y, 0.0])
 }
 
+/// Relief of regular hexagons with a corner on top. Rows are sqrt(3)/2 widths apart and
+/// every other one is shifted by half a width. Gap and bevel are fractions of the width.
+pub(super) fn hexagons(
+    (u, v): (f32, f32),
+    (c, r): (i32, i32),
+    (gap, bevel): (f32, f32),
+    seed: u32,
+) -> (f32, Unit) {
+    const ROW: f32 = 0.866_025_4;
+    let (x, y) = (u * c as f32, v * r as f32);
+    // The hexagon around a point is the one with the nearest center.
+    let nearest = |row: i32| {
+        let x = x - 0.5 * row.rem_euclid(2) as f32;
+        let column = x.round();
+        let (dx, dy) = (x - column, (y - row as f32) * ROW);
+        (dx.hypot(dy), dx, dy, column as i32, row)
+    };
+    let row = y.floor() as i32;
+    let (above, below) = (nearest(row), nearest(row + 1));
+    let (_, dx, dy, column, row) = if below.0 < above.0 { below } else { above };
+    let edge = 0.5 - dx.abs().max(dx.abs() * 0.5 + dy.abs() * ROW);
+    let id = hash(column.rem_euclid(c), row.rem_euclid(r), seed ^ 0xbb67);
+    (smooth((edge - gap * 0.5) / bevel), [id, dx, dy, 0.0])
+}
+/// Relief of planks laid crosswise, each `k` times as long as wide. Along every row, `k`
+/// cells of a horizontal plank alternate with cells of `k` vertical ones, and the next row
+/// is shifted by one cell. Gap and bevel are fractions of the plank width.
+pub(super) fn herringbone(
+    (u, v): (f32, f32),
+    n: i32,
+    k: i32,
+    (gap, bevel): (f32, f32),
+    seed: u32,
+) -> (f32, Unit) {
+    let side = 2 * k * n;
+    let (x, y) = (u * side as f32, v * side as f32);
+    let (i, j) = (x as i32, y as i32);
+    let step = (i - j).rem_euclid(2 * k);
+    // Position along the plank and across it, turned but not mirrored, and its first cell.
+    let (along, across, start, salt) = if step < k {
+        let along = step as f32 + x.fract();
+        (along, y.fract() - 0.5, (i - step, j), 0x3c6e)
+    } else {
+        let step = 2 * k - 1 - step;
+        let along = step as f32 + y.fract();
+        (along, 0.5 - x.fract(), (i, j - step), 0xa54f)
+    };
+    let length = k as f32;
+    let edge = along.min(length - along).min(0.5 - across.abs());
+    let id = hash(
+        start.0.rem_euclid(side),
+        start.1.rem_euclid(side),
+        seed ^ salt,
+    );
+    (
+        smooth((edge - gap * 0.5) / bevel),
+        [id, along / length - 0.5, across, 0.0],
+    )
+}
+
 // Distance to the border between the two nearest sites. Distances use unwrapped neighbors,
 // but the jitter and ID use wrapped coordinates so a site's copies match on opposite edges.
 pub(super) fn cells(u: f32, v: f32, n: i32, seed: u32) -> (f32, Unit) {

@@ -5,7 +5,8 @@ mod scatter;
 use crate::lang::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use filters::Field;
 use patterns::{
-    Unit, bricks, cells, grid, mix, noise, rectangular_noise, scratches, shape, smooth,
+    Unit, bricks, cells, grid, herringbone, hexagons, mix, noise, rectangular_noise, scratches,
+    shape, smooth,
 };
 use scatter::{Layout, Sprite};
 use std::{f32::consts::TAU, thread};
@@ -141,6 +142,12 @@ impl Program {
                 }
                 Op::Grid(c, r, gap, bevel) => {
                     pattern(grid((u, v), (c, r), (gap, bevel), self.seed))
+                }
+                Op::Hexagons(c, r, gap, bevel) => {
+                    pattern(hexagons((u, v), (c, r), (gap, bevel), self.seed))
+                }
+                Op::Herringbone(n, ratio, gap, bevel) => {
+                    pattern(herringbone((u, v), n, ratio, (gap, bevel), self.seed))
                 }
                 Op::Unit(a, part) => [units[a][part as usize]; 3],
                 Op::Wave(x, y, p) => {

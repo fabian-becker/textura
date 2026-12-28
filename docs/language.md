@@ -104,15 +104,20 @@ at export.
   one pixel loses detail. At most 16 input fields or 512 MiB cached (a 4096²
   field takes 64 MiB).
 - bricks(evenRows, columns, gap, bevel): relief of staggered bricks.
-  grid(columns, rows, gap, bevel): aligned tiles; without gap and bevel a slope from each edge
-  to the center. Counts 1..512, gap >= 0, bevel > 0, gap + 2*bevel <= 1, in row heights
-  (grid: in shorter tile sides).
+  grid(columns, rows, gap, bevel): aligned tiles.
+  hexagons(n, gap, bevel): about n across, corner up. n is rounded to a count that tiles and
+  stays regular: 5, 7, 9, 10, 12, 14, 16 and so on.
+  herringbone(n, ratio, gap, bevel): planks 2..16 times as long as wide, 2*ratio*n widths
+  across the tile. rotate(herringbone(1, 6, 0.03, 0.07), 1, 1) is the usual zigzag floor.
+  Counts 1..512 (herringbone 1..64); gap >= 0, bevel > 0, gap + 2*bevel <= 1, in row heights,
+  shorter tile sides or widths. Without gap and bevel, all but bricks slope from each edge to
+  the center.
 - voronoi(scale) or voronoi(scale, dx, dy) with scalar UV offsets. Returns
   F2-F1 in cell units (zero on borders); c.distance is distance to nearest site.
   Scale 1..4096.
-- Each brick, tile or cell has p.id, a random 0..1, and its own coordinates p.x (right)
-  and p.y (down), -0.5..0.5 from its center (voronoi: cell units from the site). Shapes drawn
-  with them always tile; there is no raw UV. Example, a flower on every tile:
+- Each brick, tile, hexagon, plank or cell has p.id, a random 0..1, and its own coordinates
+  p.x (right, or along the plank) and p.y (down), -0.5..0.5 from its center (voronoi: cell
+  units from the site). Shapes drawn with them always tile; there is no raw UV. Example, a flower on every tile:
   p = grid(4,4)  r = sqrt(p.x*p.x + p.y*p.y)  a = atan2(p.y, p.x)
   flower = smoothstep(0, 0.02, 0.3 + 0.1*cos(a*6) - r)
 - at(field, x, y): the field at that point, counted from the tile center in tile widths.

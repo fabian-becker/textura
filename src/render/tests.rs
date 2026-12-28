@@ -290,7 +290,7 @@ fn probe(field: &str) -> impl Fn((f32, f32)) -> f32 + use<> {
 fn at(field: &str, uv: (f32, f32)) -> f32 {
     probe(field)(uv)
 }
-const GENERATORS: [&str; 19] = [
+const GENERATORS: [&str; 22] = [
     "noise(5)",
     "fbm(4,3)",
     "directional_noise(3,9)",
@@ -298,6 +298,9 @@ const GENERATORS: [&str; 19] = [
     "bricks(6,3,0.05,0.1)",
     "grid(3,5)",
     "grid(4,3,0.1,0.2)",
+    "hexagons(5,0.1,0.2)",
+    "hexagons(7)",
+    "herringbone(1,3,0.1,0.2)",
     "abs(bricks(6,3,0.05,0.1).x)",
     "cos(atan2(grid(2,2).y,grid(2,2).x)*3)*(0.5-max(abs(grid(2,2).x),abs(grid(2,2).y)))",
     "voronoi(5)",
@@ -320,12 +323,9 @@ fn moved_fields_stay_seamless() {
             format!("rotate(warp({f}, noise(3)*0.1, 0), 1, 1)"),
         ] {
             let value = probe(&moved);
-            for i in 0..32 {
-                let t = (i as f32 + 0.5) / 32.0;
-                for (a, b) in [((0.0, t), (0.999999, t)), ((t, 0.0), (t, 0.999999))] {
-                    let gap = (value(a) - value(b)).abs();
-                    assert!(gap < 0.002, "{moved} at {a:?}: {gap}");
-                }
+            for (a, b) in edges(32) {
+                let gap = (value(a) - value(b)).abs();
+                assert!(gap < 0.002, "{moved} at {a:?}: {gap}");
             }
         }
     }
@@ -516,17 +516,14 @@ fn scattered_pieces_reappear_across_edges() {
         let field = |part: &str| probe(&format!("scatter(disc(0.5,0.2),3,{options}){part}"));
         let (relief, id, x, mask) = (field(""), field(".id"), field(".x"), field(".mask"));
         let mut shared = 0;
-        for i in 0..200 {
-            let t = (i as f32 + 0.5) / 200.0;
-            for (a, b) in [((0.0, t), (0.999999, t)), ((t, 0.0), (t, 0.999999))] {
-                assert!((relief(a) - relief(b)).abs() < 0.001, "{options} {a:?}");
-                assert!((mask(a) - mask(b)).abs() < 0.001, "{options} {a:?}");
-                // The same piece on both sides, continued at the same place.
-                if mask(a) > 0.99 {
-                    assert_eq!(id(a), id(b), "{options} {a:?}");
-                    assert!((x(a) - x(b)).abs() < 0.001, "{options} {a:?}");
-                    shared += 1;
-                }
+        for (a, b) in edges(200) {
+            assert!((relief(a) - relief(b)).abs() < 0.001, "{options} {a:?}");
+            assert!((mask(a) - mask(b)).abs() < 0.001, "{options} {a:?}");
+            // The same piece on both sides, continued at the same place.
+            if mask(a) > 0.99 {
+                assert_eq!(id(a), id(b), "{options} {a:?}");
+                assert!((x(a) - x(b)).abs() < 0.001, "{options} {a:?}");
+                shared += 1;
             }
         }
         assert!(shared > 100, "{options}: {shared}");
@@ -678,6 +675,111 @@ fn scatter_errors_and_limits() {
         "{error}"
     );
 }
+/// Both sides of the tile edges, at the same height or column.
+fn edges(count: usize) -> impl Iterator<Item = ((f32, f32), (f32, f32))> {
+    (0..count).flat_map(move |i| {
+        let t = (i as f32 + 0.5) / count as f32;
+        [((0.0, t), (0.999999, t)), ((t, 0.0), (t, 0.999999))]
+    })
+}
+#[test]
+fn hexagons_and_planks_continue_across_edges() {
+    for pattern in [
+        "hexagons(5,0.1,0.1)",
+        "hexagons(9,0.1,0.1)",
+        "herringbone(1,3,0.1,0.1)",
+        "herringbone(2,4,0.1,0.1)",
+        "rotate(herringbone(1,6,0.1,0.1),1,1)",
+    ] {
+        let [relief, id, x, y] =
+            ["", ".id", ".x", ".y"].map(|part| probe(&format!("{pattern}{part}")));
+        let mut inside = 0;
+        for (a, b) in edges(200) {
+            assert!((relief(a) - relief(b)).abs() < 0.001, "{pattern} {a:?}");
+            if relief(a) > 0.01 {
+                assert_eq!(id(a), id(b), "{pattern} {a:?}");
+                assert!((x(a) - x(b)).abs() < 0.001, "{pattern} {a:?}");
+                assert!((y(a) - y(b)).abs() < 0.001, "{pattern} {a:?}");
+                inside += 1;
+            }
+        }
+        // Planks beside the edge do not cross it.
+        assert!(inside > 80, "{pattern}: {inside}");
+    }
+}
+/// How often each id occurs on an even raster of `side`² points.
+fn areas(pattern: &str, side: usize) -> Vec<usize> {
+    let id = probe(&format!("{pattern}.id"));
+    let place = |k: usize| (k as f32 + 0.5) / side as f32;
+    let mut ids: Vec<f32> = (0..side * side)
+        .map(|k| id((place(k % side), place(k / side))))
+        .collect();
+    ids.sort_by(f32::total_cmp);
+    ids.chunk_by(|a, b| a == b).map(<[f32]>::len).collect()
+}
+#[test]
+fn hexagons_are_regular() {
+    for n in 1..=100 {
+        let p = compile(&format!("pbr(albedo=hexagons({n}))")).unwrap();
+        let Op::Hexagons(columns, rows, ..) = p.nodes[p.albedo] else {
+            panic!("no hexagons");
+        };
+        // Rows of regular hexagons are sqrt(3)/2 widths apart, and shifted ones need a pair.
+        let stretch = rows as f32 * 0.75f32.sqrt() / columns as f32;
+        assert!((0.96..1.04).contains(&stretch) && rows % 2 == 0, "{n}");
+        assert!(n < 5 || (columns - n).abs() <= 1, "{n} became {columns}");
+    }
+    // Every hexagon of a 7x8 pattern has the same area and its own id.
+    let found = areas("hexagons(7)", 224);
+    assert_eq!(found.len(), 7 * 8);
+    let even = 224 * 224 / found.len();
+    assert!(
+        found.iter().all(|&n| n.abs_diff(even) < even / 10),
+        "{found:?}"
+    );
+    // Measured on the tile: the six sides are equally far from the center, corners farther.
+    let [id, x, y] = ["id", "x", "y"].map(|part| probe(&format!("hexagons(7).{part}")));
+    let start = (0.5, 0.5);
+    let row = 0.75f32.sqrt();
+    let center = (start.0 - x(start) / 7.0, start.1 - y(start) / (8.0 * row));
+    let reach = |degrees: f32| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let point = |k: i32| {
+            let r = k as f32 * 0.0002;
+            (center.0 + r * cos, center.1 + r * sin)
+        };
+        (1..).find(|&k| id(point(k)) != id(center)).unwrap() as f32 * 0.0002
+    };
+    for k in 0..6 {
+        let (side, corner) = (reach(k as f32 * 60.0), reach(k as f32 * 60.0 + 30.0));
+        assert!((side * 14.0 - 1.0).abs() < 0.03, "{side}");
+        assert!((corner / side * row - 1.0).abs() < 0.04, "{corner} {side}");
+    }
+}
+#[test]
+fn herringbone_planks_have_the_stated_ratio() {
+    // 6x6 cells hold twelve planks of three cells each.
+    assert_eq!(areas("herringbone(1,3)", 48), [48 * 48 / 12; 12]);
+    assert_eq!(areas("herringbone(2,2)", 48), [48 * 48 / 32; 32]);
+    let [id, x, y] = ["id", "x", "y"].map(|part| probe(&format!("herringbone(1,3).{part}")));
+    let (mut flat, mut upright) = (0, 0);
+    for a in points(400) {
+        let b = (a.0 + 0.01, a.1);
+        if id(a) != id(b) {
+            continue;
+        }
+        // A step to the right, measured in plank widths by the plank itself.
+        let (along, across) = ((x(b) - x(a)) * 3.0, y(b) - y(a));
+        let near = |value: f32, to: f32| (value - to).abs() < 0.001;
+        if near(along, 0.06) && near(across, 0.0) {
+            flat += 1;
+        } else {
+            assert!(near(along, 0.0) && near(across, -0.06), "{along} {across}");
+            upright += 1;
+        }
+    }
+    assert!(flat > 120 && upright > 120, "{flat} {upright}");
+}
 #[test]
 fn at_reads_a_field_at_given_coordinates() {
     let near = |a: f32, b: f32, what: &str| assert!((a - b).abs() < 0.0001, "{what}: {a} {b}");
@@ -750,8 +852,14 @@ fn coordinate_and_math_errors() {
         ("grid(0,4)", "integer in 1..512"),
         ("grid(4,4,0.5,0.3)", "gap + 2*bevel"),
         ("grid(4,4,0.1)", "argument count"),
-        ("noise(4).x", "bricks, grid, voronoi and scatter"),
-        ("grid(4,4).distance", "bricks, grid, voronoi and scatter"),
+        ("hexagons(0)", "integer in 1..512"),
+        ("hexagons(5,0.1)", "argument count"),
+        ("hexagons(5,0.5,0.3)", "gap + 2*bevel"),
+        ("herringbone(4)", "argument count"),
+        ("herringbone(1,1)", "integer in 2..16"),
+        ("herringbone(65,2)", "integer in 1..64"),
+        ("noise(4).x", "bricks, grid, hexagons, herringbone"),
+        ("grid(4,4).distance", "voronoi also has .distance"),
         ("at(noise(4),\"#ffffff\",0)", "scalar"),
         ("at(erode(noise(4),0.1),0,0)", "their input"),
         ("atan2(\"#ffffff\",1)", "scalar"),
