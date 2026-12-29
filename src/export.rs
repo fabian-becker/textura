@@ -15,6 +15,7 @@ const MAX_ASPECT: usize = 16;
 /// Resolution used when the caller does not pass one. The MCP schema descriptions in
 /// `mcp.rs` name these numbers, so keep the two in step.
 pub const DEFAULT_SIZE: usize = 256;
+#[cfg(feature = "mcp")]
 pub const DEFAULT_EXPORT_SIZE: usize = 2048;
 
 /// Resolution of a map in pixels.

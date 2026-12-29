@@ -89,6 +89,7 @@ fn files_outside_of_the_folder_are_refused() {
     write(root, &[("secret.tex", "a = 1"), ("mats/folder.tex/x", "")]);
     write(root, &[("secret.png", "x"), ("mats/folder.png/x", "")]);
     let absolute = root.join("secret.tex");
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cases = vec![
         ("../secret.tex", "without .."),
         ("lib/../../secret.tex", "without .."),
