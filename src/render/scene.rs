@@ -212,8 +212,9 @@ fn fit(op: &Op, tile: Tile, program: &Program) -> Option<Mesh> {
             (along(1, fit), along(1, 1.0 / fit), 1)
         }
         Op::Scatter(k) => {
-            let n = program.scatters[k].n;
-            (along(n, a), along(n, b), 1)
+            let scatter = &program.scatters[k];
+            let rows = along(scatter.rows, b / scatter.period() as f32);
+            (along(scatter.n, a), rows, 1)
         }
         // The numbers of its crests may be zero or negative.
         Op::Wave(x, y, _) if upright => {

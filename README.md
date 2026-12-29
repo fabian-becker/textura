@@ -71,6 +71,7 @@ your own.
     <td align="center"><a href="examples/mossy_cobbles.tex"><img src="docs/gallery/mossy_cobbles.png" width="170" alt="Cobbles overgrown with moss" title="Cobbles overgrown with moss"></a><br><b>mossy_cobbles</b></td>
     <td align="center"><a href="examples/mosaic.tex"><img src="docs/gallery/mosaic.png" width="170" alt="Floor mosaic laid after a picture" title="Floor mosaic laid after a picture"></a><br><b>mosaic</b></td>
     <td align="center"><a href="examples/trim.tex"><img src="docs/gallery/trim.png" width="170" alt="Trim sheet with panels, vents, lamps and a pipe" title="Trim sheet with panels, vents, lamps and a pipe"></a><br><b>trim</b></td>
+    <td align="center"><a href="examples/roof.tex"><img src="docs/gallery/roof.png" width="170" alt="Mossy roof of round clay tiles" title="Mossy roof of round clay tiles"></a><br><b>roof</b></td>
   </tr>
 </table>
 
@@ -272,6 +273,15 @@ field drawn around the middle of the tile works as a stamp too, like the maple l
 [`leaf_litter.tex`](examples/leaf_litter.tex). `s.id`, `s.x` and `s.y` belong to the piece
 on top, so its color and veins follow it. Flat pieces lie on each other; with `stack=0`
 they merge like the stones in [`pebbles.tex`](examples/pebbles.tex).
+
+`rows`, `stagger` and `order` lay the pieces in overlapping rows instead, mostly with `jitter=0` and `turn=0`:
+
+```text
+scales = scatter(disc(0.5, 0.2), 8, rows=32, stagger=0.5, order=1, jitter=0, turn=0)
+```
+
+`order=1` puts each row on the one above it, for fish scales or waves, and `order=-1` under it,
+like the tiles of [`roof.tex`](examples/roof.tex).
 
 ### Height effects and presets
 

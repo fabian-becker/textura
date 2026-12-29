@@ -171,12 +171,17 @@ pub enum Shape {
     Leaf(f32),
 }
 
-/// Copies of a stamp on n×n jittered cells per layer. Neither field is an ordinary input:
-/// the stamp is drawn in its own square and the chance is read at the center of each piece.
+/// Copies of a stamp on jittered cells, `n` columns of them per layer. Neither field is an ordinary
+/// input: the stamp is drawn in its own square and the chance is read at the center of each piece.
 #[derive(Clone, Copy)]
 pub struct Scatter {
     pub stamp: Id,
     pub n: i32,
+    pub rows: i32,
+    /// How far every other row is moved to the right, in cells.
+    pub stagger: f32,
+    /// 1 if each row lies on the one above it, -1 if on the one below, 0 for a random pile.
+    pub order: i32,
     /// Ranges a random value is drawn from: width in cells, degrees and relief.
     pub size: (f32, f32),
     pub turn: (f32, f32),
@@ -191,7 +196,11 @@ pub struct Scatter {
 impl Scatter {
     /// How many pieces lie over a point on average, counting empty parts of the stamps.
     pub fn cover(&self) -> f32 {
-        self.layers as f32 * self.size.1 * self.size.1
+        self.layers as f32 * self.size.1 * self.size.1 * (self.rows as f32 / self.n as f32)
+    }
+    /// After how many rows the pattern repeats. These share a cell of its mesh.
+    pub fn period(&self) -> i32 {
+        if self.stagger > 0.0 { 2 } else { 1 }
     }
 }
 

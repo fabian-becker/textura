@@ -500,7 +500,7 @@ fn better_shape(error: &str) -> (usize, usize) {
 fn at(field: &str, uv: (f32, f32)) -> f32 {
     probe(field)(uv)
 }
-const GENERATORS: [&str; 22] = [
+const GENERATORS: [&str; 24] = [
     "noise(5)",
     "fbm(4,3)",
     "directional_noise(3,9)",
@@ -523,6 +523,8 @@ const GENERATORS: [&str; 22] = [
     "leaf(0.7,0.2)",
     "scatter(polygon(3,0.5,0.4),3,size=0.4..2.5,layers=3)",
     "scatter(leaf(0.6,0.3),2,size=1..3,stack=0,chance=noise(2)+0.4).mask",
+    "scatter(disc(0.5,0.3),3,rows=8,stagger=0.5,order=1,jitter=0.2,size=1.4)",
+    "scatter(polygon(3,0.5,0.4),4,rows=6,stagger=0.3,order=-1,turn=20,size=1.2..1.6,layers=2)",
 ];
 #[test]
 fn moved_fields_stay_seamless() {
@@ -575,7 +577,7 @@ fn longer_maps_are_seamless() {
         }
     }
     // Most of them do fit.
-    assert!(refused < 130, "{refused}");
+    assert!(refused < 140, "{refused}");
 }
 #[test]
 fn longer_maps_show_more_of_the_same() {
@@ -600,6 +602,8 @@ fn longer_maps_show_more_of_the_same() {
         "at(disc(0.4,0.2),grid(3,3).x,grid(3,3).y)",
         "at(rotate(grid(2,2),1,1),grid(3,3).x,grid(3,3).y)",
         "scatter(polygon(3,0.5,0.4),3,jitter=0,turn=20,size=1.3,stack=0)",
+        "scatter(disc(0.5,0.4),2,rows=6,stagger=0.5,order=1,jitter=0,turn=0,size=1.3)",
+        "scatter(disc(0.5,0.4),4,rows=2,stagger=0.2,order=-1,jitter=0,turn=0,size=1.9)",
         "s.mask",
         "rotate(s.mask,0,1)",
         // The same call on two tiles of different shape.
@@ -1066,12 +1070,41 @@ fn columns_and_rows_belong_to_the_unit() {
         (wide, "rotate(grid(4,4,0.1,0.1),1,1)", 4, 4),
         (tall, "rotate(grid(4,4,0.1,0.1),1,1)", 2, 2),
         (wide, "rotate(bricks(6,3,0.1,0.1),1,1)", 3, 6),
+        (square, "scatter(disc(0.5,0.1),4)", 4, 4),
+        (
+            square,
+            "scatter(disc(0.5,0.1),3,rows=8,stagger=0.5,order=1)",
+            3,
+            8,
+        ),
+        (
+            wide,
+            "scatter(disc(0.5,0.1),3,rows=8,stagger=0.5,order=1)",
+            6,
+            8,
+        ),
+        (
+            tall,
+            "scatter(disc(0.5,0.1),3,rows=6,stagger=0.5,order=-1)",
+            3,
+            10,
+        ),
+        (
+            wide,
+            "rotate(scatter(disc(0.5,0.1),4,rows=8,stagger=0.5,order=1),1,1)",
+            4,
+            8,
+        ),
     ] {
+        let mask = pattern
+            .contains("scatter")
+            .then(|| probe_on(shape, &format!("{pattern}.mask")));
+        let covered = |uv| mask.as_ref().is_none_or(|mask| mask(uv) > 0.0);
         let [relief, id, column, row] =
             ["", ".id", ".col", ".row"].map(|part| probe_on(shape, &format!("{pattern}{part}")));
         let place = |uv| (column(uv), row(uv));
         let (mut units, mut ids) = (HashMap::new(), std::collections::HashSet::new());
-        for uv in points(4000) {
+        for uv in points(4000).filter(|&uv| covered(uv)) {
             // One unit has one place, wherever it shows.
             let known = *units.entry(id(uv).to_bits()).or_insert(place(uv));
             assert_eq!(known, place(uv), "{pattern} on {shape:?} at {uv:?}");
@@ -1103,7 +1136,7 @@ fn columns_and_rows_belong_to_the_unit() {
     }
     for pattern in ["herringbone(1,3)", "voronoi(3)", "checker(2,2)"] {
         let error = compile(&format!("pbr(albedo={pattern}.col)")).err();
-        let message = "bricks, grid and hexagons also have .col and .row";
+        let message = "all but herringbone and voronoi have .col and .row";
         assert!(error.unwrap().contains(message), "{pattern}");
     }
 }
@@ -1282,6 +1315,80 @@ fn overlaps_resolve_by_rank_or_by_height() {
     assert!((50..250).contains(&kept), "{kept}");
 }
 #[test]
+fn ordered_rows_overlap_like_shingles() {
+    for (n, rows, stagger, order, size) in [
+        (6, 24, 0.5, 1, 1.0),
+        (6, 24, 0.5, -1, 1.0),
+        // Wide enough to overlap within a row, across both edges.
+        (3, 10, 0.5, 1, 1.7),
+        (4, 6, 0.3, -1, 1.7),
+        (2, 3, 0.0, 1, 2.5),
+        // So large that a piece lies on its own copies.
+        (1, 2, 0.5, 1, 3.0),
+        (1, 1, 0.0, -1, 3.0),
+    ] {
+        let s = format!(
+            "scatter(disc(0.5,0.01),{n},rows={rows},stagger={stagger},order={order},size={size},jitter=0,turn=0)"
+        );
+        let [relief, id, x, y, mask, column, row] =
+            ["", ".id", ".x", ".y", ".mask", ".col", ".row"]
+                .map(|part| probe_on((512, 512), &format!("{s}{part}")));
+        let (width, mut known, mut seen) = (size / n as f32, HashMap::new(), 0);
+        for uv in points(1000) {
+            // Try all pieces on this tile and those around it.
+            let reach = 2;
+            let cells = (-reach * rows..(reach + 1) * rows)
+                .flat_map(|j| (-reach * n..(reach + 1) * n).map(move |i| (i, j)));
+            let over = cells.map(|(i, j)| {
+                let shift = (j & 1) as f32 * stagger;
+                let center = (
+                    (i as f32 + 0.5 + shift) / n as f32,
+                    (j as f32 + 0.5) / rows as f32,
+                );
+                ((i, j), (uv.0 - center.0) / width, (uv.1 - center.1) / width)
+            });
+            let over: Vec<_> = over.filter(|(_, x, y)| x.hypot(*y) < 0.53).collect();
+            // Leave out points on an outline, where the stamp is blurred.
+            if over.iter().any(|(_, x, y)| x.hypot(*y) > 0.47) {
+                continue;
+            }
+            seen += 1;
+            let Some(((i, j), dx, dy)) = over.iter().max_by_key(|((i, j), ..)| (j * order, *i))
+            else {
+                assert_eq!((relief(uv), mask(uv)), (0.0, 0.0), "{s} at {uv:?}");
+                continue;
+            };
+            // What is on top hides the rest, and has the height of the stamp.
+            assert!(relief(uv) > 0.99 && mask(uv) > 0.99, "{s} at {uv:?}");
+            assert!(
+                (x(uv) - dx).abs() < 0.001 && (y(uv) - dy).abs() < 0.001,
+                "{s} at {uv:?}"
+            );
+            let cell: [i32; 2] = [i32::rem_euclid(*i, n), i32::rem_euclid(*j, rows)];
+            assert_eq!(
+                [column(uv), row(uv)],
+                cell.map(|k| k as f32),
+                "{s} at {uv:?}"
+            );
+            assert_eq!(
+                *known.entry(cell).or_insert(id(uv)),
+                id(uv),
+                "{s} at {uv:?}"
+            );
+        }
+        assert!(seen > 30, "{s}: {seen}");
+    }
+    // A later layer lies on all rows of the one before.
+    let s = "scatter(disc(0.5,0.1),4,rows=8,order=1,layers=2,size=2.4,jitter=0,turn=0)";
+    let (row, y) = (probe(&format!("{s}.row")), probe(&format!("{s}.y")));
+    for uv in points(300) {
+        // Its rows are half a cell lower, and it covers everything.
+        let center = uv.1 - y(uv) * 2.4 / 4.0;
+        let from = (center * 8.0 - row(uv) - 1.0).rem_euclid(8.0);
+        assert!(!(0.01..7.99).contains(&from), "{uv:?}: {from}");
+    }
+}
+#[test]
 fn chance_is_read_at_each_piece() {
     let mask = |chance: &str| {
         let options = format!("jitter=0,turn=0,chance={chance}");
@@ -1377,6 +1484,33 @@ fn scatter_errors_and_limits() {
             "seed: expected integer in 0..9999",
         ),
         ("scatter(DISC,4,size=4,layers=5)", "at most 64"),
+        ("scatter(DISC,4,rows=0)", "rows: expected integer in 1..256"),
+        (
+            "scatter(DISC,4,stagger=0..1)",
+            "stagger: expected a constant within 0..1",
+        ),
+        (
+            "scatter(DISC,4,order=2)",
+            "order: expected integer in -1..1",
+        ),
+        (
+            "scatter(DISC,4,order=noise(3))",
+            "order: expected a numeric constant",
+        ),
+        (
+            "scatter(DISC,5,stagger=0.5)",
+            "stagger needs an even number of rows",
+        ),
+        (
+            "scatter(DISC,4,rows=7,stagger=0.5)",
+            "stagger needs an even number of rows",
+        ),
+        (
+            "scatter(DISC,4,stack=0,order=1)",
+            "order and stack both tell",
+        ),
+        // More rows pile up more pieces.
+        ("scatter(DISC,2,rows=130)", "size * rows / n at most 64"),
     ] {
         let field = field.replace("DISC", disc);
         let error = compile(&format!("pbr(\n\nalbedo={field})")).err().unwrap();

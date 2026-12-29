@@ -626,7 +626,7 @@ fn lay_out(
     };
     let steps = scene.plan(&[scatter.chance], ready);
     // One thread places the pieces, which takes about as long as a filter for each.
-    let pieces = mesh.count() * scatter.layers as usize;
+    let pieces = Layout::pieces(scatter, &mesh);
     budget.work(scene, node, pieces, (1.0 + scene.effort(&steps)) * 4.0)?;
     let layout = if budget.rehearsal {
         Layout::default()

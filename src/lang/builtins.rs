@@ -136,9 +136,13 @@ impl Parser<'_> {
         self.scalar(stamp)?;
         self.expect(",")?;
         let n = self.expr(0, depth + 1)?;
+        let n = self.integer(n, 1, 256)?;
         let mut s = Scatter {
             stamp,
-            n: self.integer(n, 1, 256)?,
+            n,
+            rows: n,
+            stagger: 0.0,
+            order: 0,
             size: (1.0, 1.0),
             turn: (0.0, 360.0),
             value: (1.0, 1.0),
@@ -170,18 +174,30 @@ impl Parser<'_> {
                 "chance" => self.scalar(value).map(|chance| s.chance = chance),
                 "layers" => self.integer(value, 1, 16).map(|n| s.layers = n),
                 "seed" => self.integer(value, 0, 9999).map(|n| s.seed = n as u32),
+                "rows" => self.integer(value, 1, 256).map(|n| s.rows = n),
+                "stagger" => (self.range(value, 0.0..1.0, false, deeper)).map(|r| s.stagger = r.0),
+                "order" => self.integer(value, -1, 1).map(|n| s.order = n),
                 _ => {
                     return Err(format!(
                         "unknown scatter option '{name}': use size, turn, value, jitter, chance, \
-                         layers, stack or seed"
+                         layers, stack, seed, rows, stagger or order"
                     ));
                 }
             };
             set.map_err(|e| format!("{name}: {e}"))?
         }
+        if s.rows % s.period() != 0 {
+            return Err("stagger needs an even number of rows to tile, such as rows=8".into());
+        }
+        if s.order != 0 {
+            if seen.contains(&"stack") {
+                return Err("order and stack both tell what lies on top; use one of them".into());
+            }
+            s.stack = 0.0;
+        }
         if s.cover() > MAX_COVER {
             return Err(format!(
-                "this scatter piles up {} pieces per point; keep layers * size * size \
+                "this scatter piles up {} pieces per point; keep layers * size * size * rows / n \
                  at most {MAX_COVER}",
                 s.cover()
             ));

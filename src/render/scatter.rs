@@ -82,7 +82,9 @@ struct Piece {
     /// Height in the pile, 0..1.
     order: f32,
     id: f32,
-    level: usize,
+    level: u32,
+    /// Column and row.
+    cell: [f32; 2],
 }
 /// A piece over a bin, with its center moved to the copy of the tile that reaches there.
 struct Entry {
@@ -101,24 +103,30 @@ pub(super) struct Layout {
     starts: Vec<u32>,
     entries: Vec<Entry>,
     stack: f32,
+    /// Pieces lie on each other, rather than showing the highest one.
+    pile: bool,
 }
 
 impl Layout {
-    /// For `n` pieces along a unit.
-    fn bins(n: f32, sides: Sides) -> [usize; 2] {
-        sides.map(|side| along((n as i32 * 2).clamp(16, 256), side) as usize)
+    /// For so many columns and rows of pieces along a unit.
+    fn bins([columns, rows]: [f32; 2], [a, b]: Sides) -> [usize; 2] {
+        let bins = |n: f32, side| along((n as i32 * 2).clamp(16, 256), side) as usize;
+        [bins(columns, a), bins(rows, b)]
+    }
+    pub fn pieces(scatter: &Scatter, mesh: &Mesh) -> usize {
+        mesh.count() * (scatter.period() * scatter.layers) as usize
     }
     /// The most memory that a scatter can take on a tile with `unit` pixels per unit of length.
     pub fn bytes(scatter: &Scatter, tile: Tile, mesh: &Mesh, unit: usize) -> usize {
         // All levels together have a third more texels than the first.
         let texels = (Sprite::resolution(scatter, unit) / 2).pow(2) * 4 / 3;
-        let n = scatter.n as f32 * tile.scale().0;
+        let n = [scatter.n, scatter.rows].map(|n| n as f32 * tile.scale().0);
         let bins = Self::bins(n, tile.sides);
         // A turned square is up to sqrt(2) as wide and can begin and end in the middle of a bin.
-        let width = SQRT_2 * scatter.size.1 / n;
+        let width = SQRT_2 * scatter.size.1 / n[0];
         let under = |k: usize| (width / tile.sides[k] * bins[k] as f32) as usize + 2;
         let piece = size_of::<Piece>() + under(0) * under(1) * size_of::<Entry>();
-        let pieces = mesh.count() * scatter.layers as usize;
+        let pieces = Self::pieces(scatter, mesh);
         texels * size_of::<[f32; 2]>() + pieces * piece + bins[0] * bins[1] * size_of::<u32>()
     }
     /// `chance` gives the probability that a piece centered at a point is there.
@@ -133,30 +141,36 @@ impl Layout {
         let sides @ [a, b] = tile.sides;
         // On a turned tile, all pieces are turned and smaller.
         let (scale, turned) = tile.scale();
-        let n = scatter.n as f32 * scale;
+        let n @ [columns, _] = [scatter.n, scatter.rows].map(|n| n as f32 * scale);
+        let period = scatter.period();
         let seed = seed ^ scatter.seed.wrapping_mul(0x9e3779b9);
         let mut placed = Vec::new();
         for layer in 0..scatter.layers {
             // Shift every other layer by half a cell, so that together they close gaps.
             let shift = [(0.0, 0.0), (0.5, 0.5), (0.5, 0.0), (0.0, 0.5)][layer as usize % 4];
-            for (i, j) in mesh.cells() {
+            let cells = mesh.cells();
+            for ((i, group), k) in cells.flat_map(|cell| (0..period).map(move |k| (cell, k))) {
+                let j = group * period + k;
                 let random = |k: u32| hash(i, j, seed ^ (0x5ca7_7e00 + (layer as u32 * 16 + k)));
                 let within = |(lo, hi): (f32, f32), k| mix(lo, hi, random(k));
                 let center = |cell: i32, shift: f32, k| {
                     let jitter = scatter.jitter * (random(k) - 0.5);
                     cell as f32 + 0.5 + shift + jitter
                 };
-                let (x, y) = mesh.place((center(i, shift.0, 0), center(j, shift.1, 1)));
-                let (x, y) = (x.rem_euclid(1.0), y.rem_euclid(1.0));
+                let across = center(i, shift.0 + k as f32 * scatter.stagger, 0);
+                let down = center(j, shift.1, 1) / period as f32;
+                let place = mesh.place((across, down));
+                let (x, y) = (place.0.rem_euclid(1.0), place.1.rem_euclid(1.0));
                 if random(2) >= chance(x, y)? {
                     continue;
                 }
                 let size = within(scatter.size, 3);
-                let width = size / n;
+                let width = size / columns;
                 let turn = within(scatter.turn, 4).to_radians() + turned;
                 let (sin, cos) = turn.sin_cos();
                 let texels = sprite.levels[0].0 as f32 / (width * unit as f32);
-                let level = texels.log2().max(0.0) as usize;
+                let level = texels.log2().max(0.0) as u32;
+                let (column, row) = mesh.lines((i, group));
                 let piece = Piece {
                     cos: cos / width,
                     sin: sin / width,
@@ -164,9 +178,13 @@ impl Layout {
                     value: within(scatter.value, 5) * size / scatter.size.1,
                     order: (layer as f32 + random(6)) / scatter.layers as f32,
                     id: random(7),
-                    level: level.min(sprite.levels.len() - 1),
+                    level: level.min(sprite.levels.len() as u32 - 1),
+                    cell: [column as f32, (row * period + k) as f32],
                 };
-                placed.push((piece, x, y, width));
+                // Where its cell lies once the center is moved onto the tile.
+                let (di, dj) = mesh.point((place.0.floor(), place.1.floor()));
+                let cell = (i as f32 - di, j as f32 - dj * period as f32);
+                placed.push((piece, x, y, width, (layer, cell)));
             }
         }
         // The topmost piece first, here and therefore in every bin. The sort is stable, so
@@ -178,7 +196,7 @@ impl Layout {
         // Bins under the bounding box of each turned piece, in unwrapped numbers.
         let boxes: Vec<_> = placed
             .iter()
-            .map(|(p, x, y, width)| {
+            .map(|(p, x, y, width, _)| {
                 let (cos, sin) = (p.cos * width * width, p.sin * width * width);
                 let corners = [(left, top), (right, top), (left, bottom), (right, bottom)];
                 let xs = corners.map(|(p, q)| x + (p * cos - q * sin) / a);
@@ -225,6 +243,21 @@ impl Layout {
             };
             next[bin] += 1;
         });
+        if scatter.order != 0 {
+            // The first row lies on the last one of the tile before it, so no order of all pieces
+            // would do. Within a bin, the rows count on from one copy of the tile to the next. In a
+            // row, the right one is on top.
+            let rank = |entry: &Entry| {
+                let (_, x, y, _, (layer, (i, j))) = placed[entry.piece as usize];
+                let (di, dj) = mesh.point(((x - entry.x).round(), (y - entry.y).round()));
+                let row = j - dj * period as f32;
+                [layer as f32, row * scatter.order as f32, i - di]
+            };
+            for bin in starts.windows(2) {
+                let bin = &mut entries[bin[0] as usize..bin[1] as usize];
+                bin.sort_by(|a, b| rank(b).partial_cmp(&rank(a)).unwrap());
+            }
+        }
         Ok(Self {
             sprite,
             pieces: placed.into_iter().map(|(piece, ..)| piece).collect(),
@@ -233,6 +266,7 @@ impl Layout {
             starts,
             entries,
             stack: scatter.stack,
+            pile: scatter.stack > 0.0 || scatter.order != 0,
         })
     }
 
@@ -244,7 +278,7 @@ impl Layout {
         let range = self.starts[bin] as usize..self.starts[bin + 1] as usize;
         let (mut relief, mut open) = (0.0f32, 1.0);
         // The piece that shows here, and how strong its claim is.
-        let (mut top, mut best) = ([0.0; 3], 0.0);
+        let (mut top, mut best) = ([0.0; 5], 0.0);
         for entry in &self.entries[range] {
             let piece = &self.pieces[entry.piece as usize];
             let (dx, dy) = ((u - entry.x) * a, (v - entry.y) * b);
@@ -254,12 +288,12 @@ impl Layout {
             if !inside.contains(&x) || !inside.contains(&y) {
                 continue;
             }
-            let (value, cover) = self.sprite.at(piece.level, x, y);
+            let (value, cover) = self.sprite.at(piece.level as usize, x, y);
             if cover <= 0.0 {
                 continue;
             }
             let value = value * piece.value;
-            let claim = if self.stack > 0.0 {
+            let claim = if self.pile {
                 // Flat pieces on a pile: what is above hides what is below.
                 let height = mix(value, piece.order, self.stack);
                 let claim = open * cover;
@@ -272,14 +306,15 @@ impl Layout {
             };
             if claim > best {
                 best = claim;
-                top = [piece.id, x, y];
+                top = [piece.id, x, y, piece.cell[0], piece.cell[1]];
             }
             open *= 1.0 - cover;
-            if self.stack > 0.0 && open < 0.004 {
+            if self.pile && open < 0.004 {
                 break;
             }
         }
-        (relief, [top[0], top[1], top[2], 1.0 - open, 0.0, 0.0])
+        let [id, x, y, column, row] = top;
+        (relief, [id, x, y, 1.0 - open, column, row])
     }
 }
 
@@ -289,16 +324,22 @@ mod tests {
 
     #[test]
     fn the_memory_is_known_in_advance() {
-        for (n, size, layers) in [
-            (1, 4.0, 4),
-            (3, 2.5, 3),
-            (7, 1.0, 16),
-            (40, 0.1, 1),
-            (150, 1.5, 1),
+        for (n, rows, stagger, size, layers) in [
+            (1, 1, 0.0, 4.0, 4),
+            (3, 3, 0.0, 2.5, 3),
+            (7, 7, 0.0, 1.0, 16),
+            (40, 40, 0.0, 0.1, 1),
+            (150, 150, 0.0, 1.5, 1),
+            (6, 24, 0.5, 1.0, 1),
+            (5, 60, 0.3, 2.0, 1),
+            (60, 4, 0.5, 4.0, 1),
         ] {
             let scatter = Scatter {
                 stamp: 0,
                 n,
+                rows,
+                stagger,
+                order: 0,
                 size: (size, size),
                 turn: (0.0, 360.0),
                 value: (1.0, 1.0),

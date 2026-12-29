@@ -469,7 +469,7 @@ impl<'a> Parser<'a> {
         );
         let rows = matches!(
             self.nodes[field],
-            Op::Bricks(..) | Op::Grid(..) | Op::Hexagons(..)
+            Op::Bricks(..) | Op::Grid(..) | Op::Hexagons(..) | Op::Scatter(_)
         );
         let part = match (self.nodes[field], name) {
             (_, "id") if units => Part::Id,
@@ -484,7 +484,7 @@ impl<'a> Parser<'a> {
             _ => {
                 return Err(format!(
                     "no '.{name}' here: bricks, grid, hexagons, herringbone, voronoi and scatter \
-                     have .id, .x and .y; bricks, grid and hexagons also have .col and .row; \
+                     have .id, .x and .y; all but herringbone and voronoi have .col and .row; \
                      voronoi also has .distance, scatter .mask; an image has .gray and .alpha"
                 ));
             }

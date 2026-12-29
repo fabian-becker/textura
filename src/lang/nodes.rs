@@ -20,8 +20,8 @@ impl Parser<'_> {
             if self.cover > MAX_TOTAL_COVER {
                 return Err(format!(
                     "the scatters up to here pile up {} pieces per point; keep the sum of layers * \
-                     size * size at most {MAX_TOTAL_COVER}, counting every warp, rotate and at() \
-                     of a scatter again",
+                     size * size * rows / n at most {MAX_TOTAL_COVER}, counting every warp, rotate \
+                     and at() of a scatter again",
                     self.cover
                 ));
             }

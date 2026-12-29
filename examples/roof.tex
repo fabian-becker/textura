@@ -1,0 +1,21 @@
+// Clay roof tiles with a round lower end. Each course covers the top of the one below it.
+seed = 14
+g = grid(1, 1)
+// The stamp is 2.4 columns wide. A tile is almost one column wide and thicker towards its end.
+x = g.x * 2.4
+y = g.y * 2.4
+end = max(y - 0.62, 0)
+edge = min(0.47 - sqrt(x*x + end*end), y + 1.15)
+blank = (0.45 + y * 0.32) * smoothstep(0, 0.05, edge)
+s = scatter(blank, 7, rows=8, stagger=0.5, order=-1, size=2.4, turn=-1.5..1.5, jitter=0.03)
+
+pick = fract(s.id * 57)
+grain = at(fbm(9, 5), s.x * 2 + s.id * 9, s.y * 2 + pick * 7)
+clay = ramp(s.id, 0, "#5e2f22", 0.3, "#8d4630", 0.7, "#a9593a", 1, "#c58a60")
+face = clay * ramp(grain, 0.25, 0.62, 0.75, 1.2)
+h = s + pick * 0.04 + grain * 0.07
+open = occlusion(h, 0.02, 0.12)
+moss = smoothstep(0.62, 0.72, fbm(4, 5) + (1 - open) * 0.4 + (grain - 0.5) * 0.3)
+green = mix("#3c4420", "#6c7434", fbm(60, 2))
+pbr(albedo=mix(face, green, moss * 0.85) * (0.55 + open * 0.45), height=h + moss * 0.03,
+    roughness=0.72 + grain * 0.18 + moss * 0.08, ao=open, strength=0.03)

@@ -1101,6 +1101,11 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
             "scatter(polygon(3, 0.5, 0.2), 20, size=0.4..1.2, value=0.5..1,
              chance=smoothstep(0.45, 0.6, noise(4)))",
         ),
+        (
+            "scatter_rows",
+            "scatter(disc(0.5, 0.2), 4, rows=16, stagger=0.5, order=1, jitter=0, turn=0)
+             * (0.6 + 0.4 * scatter(disc(0.5, 0.2), 4, rows=16, stagger=0.5, order=1, jitter=0, turn=0).id)",
+        ),
         ("checker", "checker(8, 8)"),
         ("dots", "dots(6, 6, 0.3, 0.12)"),
         ("wave", "wave(3, 2, 0)"),
@@ -1161,6 +1166,7 @@ pbr(albedo=mix(mortar, clay, mask), height=brick * 0.8 + grain * 0.1,
         "mossy_cobbles",
         "mosaic",
         "trim",
+        "roof",
     ];
     /// Also shown as a whole contact sheet in the README.
     const SHEETS: &[&str] = &[

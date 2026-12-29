@@ -150,8 +150,8 @@ proportions of the map.
   with them always tile; there is no raw UV. Example, a flower on every tile:
   p = grid(4,4)  r = sqrt(p.x*p.x + p.y*p.y)  a = atan2(p.y, p.x)
   flower = smoothstep(0, 0.02, 0.3 + 0.1*cos(a*6) - r)
-- Bricks, tiles and hexagons also have p.col and p.row, whole numbers from 0 at the top left,
-  for what differs by row or alternates: stripe = mod(p.row, 2) tiles with an even number of rows.
+- Bricks, tiles, hexagons and scattered pieces also have p.col and p.row, whole numbers from 0 at
+  the top left, for what differs by row: stripe = mod(p.row, 2) tiles with an even number of rows.
   A brick that crosses the edge has the same numbers on both sides. tone = fract(sin(p.row*127.1)*43758.5) is a random value
   for each row; grid(6,0).id is one for each of 6 columns. Turned by rotate on maps that are not
   square, columns that continue each other across an edge share a number.
@@ -168,9 +168,18 @@ proportions of the map.
   ground), seed=0 (0..9999, other places than another call), stack=0.5 (share of the height that
   is the order in the pile, for flat pieces lying on each other; at 0 the highest point wins,
   for stones). s is the height, 0 between the pieces. s.mask is the coverage; s.id, s.x and s.y
-  belong to the piece on top, in stamp coordinates. At most 16 calls; layers*size*size <= 64 in
-  each and <= 256 in all, where every warp, rotate and at() of a scatter counts again. Stamps
-  and chances made of many slow nodes are refused if they take too long.
+  belong to the piece on top, in stamp coordinates. s.col and s.row tell which cell it is from.
+  For overlapping rows, three more options: rows=n (1..256, cells down the tile; size still counts
+  in columns), stagger=0 (0..1, how far every other row is moved to the right, in cells; needs
+  even rows) and order=0 (1: each row lies on the one above it, as fish scales and waves do; -1:
+  on the one below it, as shingles do; the right piece of a row is on top). With order, pieces
+  hide what they cover and keep the height of the stamp, so there is no stack. Fish scales, and
+  arcs drawn on each of them:
+  s = scatter(disc(0.5,0.02), 6, rows=24, stagger=0.5, order=1, jitter=0, turn=0)
+  arcs = smoothstep(0.3, 0.4, abs(fract(sqrt(s.x*s.x + s.y*s.y)*6) - 0.5))
+  At most 16 calls; layers*size*size*rows/n <= 64 in each and <= 256 in all, where every warp,
+  rotate and at() of a scatter counts again. Stamps and chances made of many slow nodes are
+  refused if they take too long.
 - pow(x,y), sqrt(x), floor(x), fract(x), mod(x,y), sin(x), cos(x), atan2(y,x), pi. Angles are
   radians. A negative x counts as 0 in pow and sqrt; mod(x,0) and pow(0,-1) are 0.
 - checker(evenColumns, evenRows), dots(columns, rows, radius, feather):

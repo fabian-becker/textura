@@ -53,7 +53,7 @@ construction.
   </tr>
   <tr>
     <td width="33%" valign="top"><img src="functions/at.png" width="192" alt="separate grain along every brick"><br><code>at(directional_noise(3, 40), b.x + b.id * 9, b.y * 0.4)</code><br><code>at(field, x, y)</code>: samples a field at a point, here in the coordinates of <code>b = bricks(6, 2, 0.05, 0.08)</code>.</td>
-    <td width="33%" valign="top"><img src="functions/bricks_row.png" width="192" alt="every third course of bricks is dark"><br><code>b * mix("#a5503a", "#40302c", threshold(mod(b.row, 3), 0))</code><br>With <code>b = bricks(6, 3, 0.05, 0.08)</code>. <code>.col</code> and <code>.row</code> count bricks, tiles and hexagons from the top left.</td>
+    <td width="33%" valign="top"><img src="functions/bricks_row.png" width="192" alt="every third course of bricks is dark"><br><code>b * mix("#a5503a", "#40302c", threshold(mod(b.row, 3), 0))</code><br>With <code>b = bricks(6, 3, 0.05, 0.08)</code>. <code>.col</code> and <code>.row</code> count bricks, tiles, hexagons and scattered pieces from the top left.</td>
   </tr>
 </table>
 
@@ -76,6 +76,7 @@ field that you draw around the middle of the tile.
   <tr>
     <td width="33%" valign="top"><img src="functions/scatter_lumps.png" width="192" alt="overlapping stones"><br><code>scatter(disc(0.5, 0.5), 7, size=0.4..1.8, layers=3, stack=0)</code><br>With <code>stack=0</code> the highest point wins: stones and gravel.</td>
     <td width="33%" valign="top"><img src="functions/scatter_chance.png" width="192" alt="clusters of shards"><br><code>scatter(polygon(3, 0.5, 0.2), 20, size=0.4..1.2, value=0.5..1, chance=smoothstep(0.45, 0.6, noise(4)))</code><br>A field as <code>chance</code> gathers the pieces in clusters.</td>
+    <td width="33%" valign="top"><img src="functions/scatter_rows.png" width="192" alt="overlapping fish scales"><br><code>s * (0.6 + 0.4 * s.id)</code><br>With <code>s = scatter(disc(0.5, 0.2), 4, rows=16, stagger=0.5, order=1, jitter=0, turn=0)</code>: each row lies on the one above it, for fish scales. With <code>order=-1</code> it lies under it, for shingles.</td>
   </tr>
 </table>
 
