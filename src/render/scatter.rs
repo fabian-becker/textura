@@ -2,7 +2,7 @@
 //! that list the pieces over each part of the tile, topmost first.
 use super::patterns::{Unit, hash, mix};
 use super::scene::{Mesh, Sides, Tile, along};
-use crate::lang::Scatter;
+use crate::graph::Scatter;
 use std::f32::consts::SQRT_2;
 
 /// The stamp at falling resolutions. Each texel holds value times coverage and coverage, so

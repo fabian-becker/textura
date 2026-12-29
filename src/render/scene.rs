@@ -2,7 +2,7 @@
 //! shorter side; the other one shows more of the same, so that nothing is stretched.
 use crate::{
     export::MAX_SIZE,
-    lang::{Op, Program},
+    graph::{Op, Program},
 };
 
 /// Width and height in units of the shorter side of a map.

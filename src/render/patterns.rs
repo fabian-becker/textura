@@ -1,10 +1,10 @@
 //! Seamless UV-space kernels shared by the graph sampler and neighborhood filters.
 use super::scene::Mesh;
-use crate::lang::Shape;
+use crate::graph::Shape;
 use std::f32::consts::TAU;
 
 /// What a pattern knows about the brick, tile, cell or piece at a point: a random id, the
-/// position measured from the center, and one more number. Indexed by `lang::Part`.
+/// position measured from the center, and one more number. Indexed by `graph::Part`.
 pub(super) type Unit = [f32; 4];
 
 pub(super) fn hash(x: i32, y: i32, seed: u32) -> f32 {

@@ -3,8 +3,8 @@ mod patterns;
 mod scatter;
 mod scene;
 
+use crate::graph::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use crate::image::Image;
-use crate::lang::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use filters::Field;
 use patterns::{
     Unit, bricks, cell, cells, fbm, grid, herringbone, hexagons, mix, noise, scratches, shape,

@@ -1,0 +1,243 @@
+//! The graph that a program compiles to: flat, in topological order, and all that the renderer
+//! needs to know about the language.
+use crate::{
+    image::Image,
+    source::{Place, Source},
+};
+use std::sync::Arc;
+
+/// Red, green and blue. Scalar fields have the same number in all three.
+pub type Rgb = [f32; 3];
+/// Index into `Program::nodes`.
+pub type Id = usize;
+
+/// Counts are for a square tile, columns first unless stated otherwise. The renderer fits them
+/// to the shape of the map.
+#[derive(Clone, Copy)]
+pub enum Op {
+    Number(f32),
+    Color(Rgb),
+    Binary(char, Id, Id),
+    Fbm(i32, u32),
+    Directional(i32, i32),
+    Scratches(i32, f32, f32),
+    Filter(Id, Filter),
+    Transform(Id, Transform),
+    /// Rows, columns, gap and bevel.
+    Bricks(i32, i32, f32, f32),
+    Grid(i32, i32, f32, f32),
+    /// About how many across, then gap and bevel.
+    Hexagons(i32, f32, f32),
+    /// Repeats and the length of a plank in widths, then gap and bevel.
+    Herringbone(i32, i32, f32, f32),
+    /// Property of the brick, tile or cell that a pattern node has at this point.
+    Unit(Id, Part),
+    Wave(i32, i32, Id),
+    Mix(Id, Id, Id),
+    Smooth(f32, f32, Id),
+    Clamp(Id),
+    Abs(Id),
+    Min(Id, Id),
+    Max(Id, Id),
+    /// Component-wise functions that are defined for every finite input.
+    Map(fn(f32) -> f32, Id),
+    Zip(fn(f32, f32) -> f32, Id, Id),
+    Threshold(Id, Id),
+    Checker(i32, i32),
+    Dots(i32, i32, f32, f32),
+    /// One shape in the middle of the tile, and its bevel.
+    Shape(Shape, f32),
+    /// Index into `Program::scatters`.
+    Scatter(usize),
+    /// Index into `Program::images`.
+    Image(usize),
+    Cells(i32, Option<(Id, Id)>),
+    /// One ramp segment: the segments before it, the next stop, x and both positions.
+    Ramp(Id, Id, Id, f32, f32),
+    // Coordinate nodes hold a wrapped (u, v) for the generators that name them in `uvs`.
+    Warp(Id, Id),
+    Rotate(i32, i32),
+    At(Id, Id),
+}
+
+impl Op {
+    pub fn each_input(&mut self, mut f: impl FnMut(&mut Id)) {
+        match self {
+            Op::Number(_)
+            | Op::Color(_)
+            | Op::Fbm(..)
+            | Op::Directional(..)
+            | Op::Scratches(..)
+            | Op::Bricks(..)
+            | Op::Grid(..)
+            | Op::Hexagons(..)
+            | Op::Herringbone(..)
+            | Op::Checker(..)
+            | Op::Dots(..)
+            | Op::Shape(..)
+            | Op::Scatter(_)
+            | Op::Image(_)
+            | Op::Cells(_, None)
+            | Op::Rotate(..) => {}
+            Op::Wave(_, _, a)
+            | Op::Smooth(_, _, a)
+            | Op::Clamp(a)
+            | Op::Abs(a)
+            | Op::Map(_, a)
+            | Op::Transform(a, _)
+            | Op::Unit(a, _) => f(a),
+            Op::Filter(a, filter) => {
+                f(a);
+                if let Filter::SlopeBlur(guide, _) = filter {
+                    f(guide)
+                }
+            }
+            Op::Binary(_, a, b)
+            | Op::Min(a, b)
+            | Op::Max(a, b)
+            | Op::Threshold(a, b)
+            | Op::Zip(_, a, b)
+            | Op::Cells(_, Some((a, b)))
+            | Op::Warp(a, b)
+            | Op::At(a, b) => {
+                f(a);
+                f(b)
+            }
+            Op::Mix(a, b, t) | Op::Ramp(a, b, t, _, _) => {
+                f(a);
+                f(b);
+                f(t)
+            }
+        }
+    }
+    /// True for nodes that read the UV position themselves, not just through inputs.
+    pub fn reads_uv(&self) -> bool {
+        matches!(
+            self,
+            Op::Fbm(..)
+                | Op::Directional(..)
+                | Op::Scratches(..)
+                | Op::Bricks(..)
+                | Op::Grid(..)
+                | Op::Hexagons(..)
+                | Op::Herringbone(..)
+                | Op::Wave(..)
+                | Op::Checker(..)
+                | Op::Dots(..)
+                | Op::Shape(..)
+                | Op::Scatter(_)
+                | Op::Image(_)
+                | Op::Cells(..)
+                | Op::Warp(..)
+                | Op::Rotate(..)
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Filter {
+    Erode(f32),
+    Curvature(f32),
+    Occlusion(f32, f32),
+    SlopeBlur(Id, f32),
+}
+
+/// Filters that are computed for the whole field at once.
+#[derive(Clone, Copy)]
+pub enum Transform {
+    Blur(f32),
+    /// To the nearest point where the field is at least 0.5.
+    Distance,
+}
+
+/// Index into the four numbers that patterns keep about a unit, and images about a point.
+#[derive(Clone, Copy)]
+pub enum Part {
+    /// Random value of the unit. Image: brightness.
+    Id,
+    X,
+    Y,
+    /// Voronoi: distance to the site. Scatter: how much of this point is covered. Image: alpha.
+    Extra,
+}
+
+#[derive(Clone, Copy)]
+pub enum Shape {
+    Disc(f32),
+    Box(f32, f32),
+    Polygon(i32, f32),
+    Leaf(f32),
+}
+
+/// Copies of a stamp on n×n jittered cells per layer. Neither field is an ordinary input:
+/// the stamp is drawn in its own square and the chance is read at the center of each piece.
+#[derive(Clone, Copy)]
+pub struct Scatter {
+    pub stamp: Id,
+    pub n: i32,
+    /// Ranges a random value is drawn from: width in cells, degrees and relief.
+    pub size: (f32, f32),
+    pub turn: (f32, f32),
+    pub value: (f32, f32),
+    pub jitter: f32,
+    pub chance: Id,
+    pub layers: i32,
+    /// Share of the relief that is the order in the pile; at 0 the highest point wins.
+    pub stack: f32,
+    pub seed: u32,
+}
+impl Scatter {
+    /// How many pieces lie over a point on average, counting empty parts of the stamps.
+    pub fn cover(&self) -> f32 {
+        self.layers as f32 * self.size.1 * self.size.1
+    }
+}
+
+pub fn arithmetic(op: char, l: f32, r: f32) -> f32 {
+    match op {
+        '+' => l + r,
+        '-' => l - r,
+        '*' => l * r,
+        '/' => l / r,
+        _ => unreachable!(),
+    }
+}
+
+/// How engines use the alpha channel that comes with an opacity map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Alpha {
+    Blend,
+    /// Hard edge: opaque from this opacity upwards, invisible below it.
+    Cutout(f32),
+}
+
+pub struct Program {
+    pub nodes: Vec<Op>,
+    /// Coordinate node each node samples at. None is the pixel's own UV.
+    pub uvs: Vec<Option<Id>>,
+    /// Origin of each node, for errors that only show up while rendering.
+    pub places: Vec<Place>,
+    /// The program with everything it includes.
+    pub source: Source,
+    pub scatters: Vec<Scatter>,
+    pub images: Vec<Arc<Image>>,
+    pub seed: u32,
+    pub albedo: Id,
+    pub height: Id,
+    pub roughness: Id,
+    pub metallic: Id,
+    pub strength: f32,
+    pub ao: Option<Id>,
+    /// Color and the brightness engines multiply it by.
+    pub emission: Option<(Id, f32)>,
+    pub opacity: Option<(Id, Alpha)>,
+    /// Engine material color multiplied into the preview only, never into the maps.
+    pub preview_tint: Option<Rgb>,
+}
+
+impl Program {
+    /// An error message that names the line of a node.
+    pub fn error(&self, node: Id, message: &str) -> String {
+        format!("{}: {message}", self.source.describe(self.places[node]))
+    }
+}

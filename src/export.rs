@@ -1,5 +1,5 @@
 use crate::{
-    lang::{Alpha, Rgb},
+    graph::{Alpha, Rgb},
     render::{Maps, Pixel, byte, unit},
     source::Source,
 };
@@ -965,7 +965,7 @@ mod tests {
 mod docs {
     use super::*;
 
-    fn compile(src: &str) -> crate::lang::Program {
+    fn compile(src: &str) -> crate::graph::Program {
         let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
         let files = crate::files::Folder::new(examples);
         crate::lang::compile(src, &files).unwrap_or_else(|e| panic!("{e}\n{src}"))
