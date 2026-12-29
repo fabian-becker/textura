@@ -53,6 +53,7 @@ construction.
   </tr>
   <tr>
     <td width="33%" valign="top"><img src="functions/at.png" width="192" alt="separate grain along every brick"><br><code>at(directional_noise(3, 40), b.x + b.id * 9, b.y * 0.4)</code><br><code>at(field, x, y)</code>: samples a field at a point, here in the coordinates of <code>b = bricks(6, 2, 0.05, 0.08)</code>.</td>
+    <td width="33%" valign="top"><img src="functions/bricks_row.png" width="192" alt="every third course of bricks is dark"><br><code>b * mix("#a5503a", "#40302c", threshold(mod(b.row, 3), 0))</code><br>With <code>b = bricks(6, 3, 0.05, 0.08)</code>. <code>.col</code> and <code>.row</code> count bricks, tiles and hexagons from the top left.</td>
   </tr>
 </table>
 

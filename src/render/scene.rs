@@ -106,6 +106,17 @@ impl Mesh {
             cell
         })
     }
+    /// Numbers for the column and the row of a wrapped cell, from 0. Every cell of a column has the
+    /// same one, also where the column leaves the tile and comes back. On a turned mesh it may come
+    /// back as another column, and then both share a number.
+    pub fn lines(&self, (i, j): (i32, i32)) -> (i32, i32) {
+        if self.upright() {
+            return (i, j);
+        }
+        let ([a, b], [c, d]) = (self.across.map(i64::from), self.down.map(i64::from));
+        let line = |k: i32, count: i64| k.rem_euclid(count as i32);
+        (line(i, gcd(a, c)), line(j, gcd(b, d)))
+    }
     /// How many cells the tile has.
     pub fn count(&self) -> usize {
         let ([a, b], [c, d]) = (self.across.map(i64::from), self.down.map(i64::from));

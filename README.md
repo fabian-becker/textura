@@ -247,7 +247,8 @@ glaze = mix("#f0ece0", "#2a55ae", petals)
 
 `grid`, `bricks`, `hexagons`, `herringbone` and `voronoi` give each unit a random `.id` and
 its own `.x` and `.y` from the center, -0.5 to 0.5, or a little more in hexagons and Voronoi
-cells. What you draw with them tiles by construction.
+cells. What you draw with them tiles by construction. The first three also count their units
+in `.col` and `.row`, for courses of another color: `mix(red, dark, threshold(mod(b.row, 6), 0))`.
 [`azulejo.tex`](examples/azulejo.tex) paints its whole ornament this way. To let grain
 follow each unit, sample it at those coordinates: `at(fbm(6, 4), b.x + b.id * 9, b.y)`. That is how
 the grain runs along every plank of [`parquet.tex`](examples/parquet.tex).

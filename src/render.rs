@@ -34,7 +34,7 @@ impl State {
     fn new(scene: &Scene) -> Self {
         Self {
             values: vec![[0.0; 3]; scene.program.nodes.len()],
-            units: vec![[0.0; 4]; scene.program.nodes.len()],
+            units: vec![[0.0; 6]; scene.program.nodes.len()],
         }
     }
 }
@@ -207,7 +207,8 @@ impl Scene<'_> {
                 Op::Image(_) => {
                     let (u, v) = mesh.point((u, v));
                     let [r, g, b, alpha] = ready.images[i].as_ref().unwrap().at(u, v);
-                    units[i] = [0.2126 * r + 0.7152 * g + 0.0722 * b, 0.0, 0.0, alpha];
+                    let gray = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    units[i] = [gray, 0.0, 0.0, alpha, 0.0, 0.0];
                     [r, g, b]
                 }
                 Op::Cells(_, warp) => {

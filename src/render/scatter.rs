@@ -279,7 +279,7 @@ impl Layout {
                 break;
             }
         }
-        (relief, [top[0], top[1], top[2], 1.0 - open])
+        (relief, [top[0], top[1], top[2], 1.0 - open, 0.0, 0.0])
     }
 }
 

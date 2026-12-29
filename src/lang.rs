@@ -467,10 +467,16 @@ impl<'a> Parser<'a> {
                 | Op::Cells(..)
                 | Op::Scatter(_)
         );
+        let rows = matches!(
+            self.nodes[field],
+            Op::Bricks(..) | Op::Grid(..) | Op::Hexagons(..)
+        );
         let part = match (self.nodes[field], name) {
             (_, "id") if units => Part::Id,
             (_, "x") if units => Part::X,
             (_, "y") if units => Part::Y,
+            (_, "col") if rows => Part::Column,
+            (_, "row") if rows => Part::Row,
             (Op::Image(_), "gray") => Part::Id,
             (Op::Cells(..), "distance") | (Op::Scatter(_), "mask") | (Op::Image(_), "alpha") => {
                 Part::Extra
@@ -478,8 +484,8 @@ impl<'a> Parser<'a> {
             _ => {
                 return Err(format!(
                     "no '.{name}' here: bricks, grid, hexagons, herringbone, voronoi and scatter \
-                     have .id, .x and .y; voronoi also has .distance, scatter .mask; an image has \
-                     .gray and .alpha"
+                     have .id, .x and .y; bricks, grid and hexagons also have .col and .row; \
+                     voronoi also has .distance, scatter .mask; an image has .gray and .alpha"
                 ));
             }
         };

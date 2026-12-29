@@ -994,6 +994,78 @@ fn units_have_an_id_and_centered_coordinates() {
         assert_eq!((a.albedo, a.roughness), (b.albedo, b.roughness));
     }
 }
+#[test]
+fn columns_and_rows_belong_to_the_unit() {
+    let (square, wide, tall) = ((128, 128), (256, 128), (128, 192));
+    for (shape, pattern, columns, rows) in [
+        (square, "grid(4,3,0.1,0.1)", 4, 3),
+        (square, "bricks(6,3,0.1,0.1)", 3, 6),
+        (square, "hexagons(7,0.1,0.1)", 7, 8),
+        (
+            square,
+            "warp(bricks(6,3,0.1,0.1),noise(4)*0.1,noise(3)*0.1)",
+            3,
+            6,
+        ),
+        (square, "rotate(bricks(6,3,0.1,0.1),1,1)", 3, 6),
+        (
+            square,
+            "at(bricks(4,2,0.1,0.1),grid(2,2).x,grid(2,2).y)",
+            2,
+            4,
+        ),
+        (square, "bricks(2,1,0.1,0.1)", 1, 2),
+        (square, "grid(0,5,0.1,0.1)", 1, 5),
+        // Longer sides have more of them.
+        (wide, "grid(4,3,0.1,0.1)", 8, 3),
+        (wide, "grid(0,3,0.1,0.1)", 1, 3),
+        (tall, "bricks(6,3,0.1,0.1)", 3, 10),
+        (tall, "hexagons(9,0.1,0.1)", 9, 16),
+        // Turned there, columns that continue each other across an edge share a number.
+        (wide, "rotate(grid(4,4,0.1,0.1),1,1)", 4, 4),
+        (tall, "rotate(grid(4,4,0.1,0.1),1,1)", 2, 2),
+        (wide, "rotate(bricks(6,3,0.1,0.1),1,1)", 3, 6),
+    ] {
+        let [relief, id, column, row] =
+            ["", ".id", ".col", ".row"].map(|part| probe_on(shape, &format!("{pattern}{part}")));
+        let place = |uv| (column(uv), row(uv));
+        let (mut units, mut ids) = (HashMap::new(), std::collections::HashSet::new());
+        for uv in points(4000) {
+            // One unit has one place, wherever it shows.
+            let known = *units.entry(id(uv).to_bits()).or_insert(place(uv));
+            assert_eq!(known, place(uv), "{pattern} on {shape:?} at {uv:?}");
+            ids.insert([known.0 as i32, known.1 as i32]);
+        }
+        // All numbers from 0 are there, each for one unit unless the map is long and it is turned.
+        let expected = (0..rows).flat_map(|j| (0..columns).map(move |i| [i, j]));
+        assert_eq!(ids, expected.collect(), "{pattern} on {shape:?}");
+        if shape == square || !pattern.starts_with("rotate") {
+            assert_eq!(units.len(), ids.len(), "{pattern} on {shape:?}");
+        }
+        for (a, b) in edges(200) {
+            if relief(a) > 0.01 && relief(b) > 0.01 && id(a) == id(b) {
+                assert_eq!(place(a), place(b), "{pattern} on {shape:?} at {a:?}");
+            }
+        }
+    }
+    // Counted from the top left, with the brick that wraps around the edge first in its row.
+    let brick = |part: &str, uv| at(&format!("bricks(4,2,0.1,0.1).{part}"), uv);
+    for (uv, column, row) in [
+        ((0.25, 0.1), 0.0, 0.0),
+        ((0.75, 0.1), 1.0, 0.0),
+        ((0.1, 0.3), 0.0, 1.0),
+        ((0.5, 0.3), 1.0, 1.0),
+        ((0.9, 0.3), 0.0, 1.0),
+        ((0.1, 0.9), 0.0, 3.0),
+    ] {
+        assert_eq!((brick("col", uv), brick("row", uv)), (column, row));
+    }
+    for pattern in ["herringbone(1,3)", "voronoi(3)", "checker(2,2)"] {
+        let error = compile(&format!("pbr(albedo={pattern}.col)")).err();
+        let message = "bricks, grid and hexagons also have .col and .row";
+        assert!(error.unwrap().contains(message), "{pattern}");
+    }
+}
 /// Points spread over the tile, away from the edges of small patterns.
 fn points(count: usize) -> impl Iterator<Item = (f32, f32)> {
     (0..count).map(|i| ((i as f32 * 0.618034).fract(), (i as f32 * 0.754878).fract()))

@@ -150,7 +150,7 @@ pub enum Transform {
     Distance,
 }
 
-/// Index into the four numbers that patterns keep about a unit, and images about a point.
+/// Index into the numbers that patterns keep about a unit, and images about a point.
 #[derive(Clone, Copy)]
 pub enum Part {
     /// Random value of the unit. Image: brightness.
@@ -159,6 +159,8 @@ pub enum Part {
     Y,
     /// Voronoi: distance to the site. Scatter: how much of this point is covered. Image: alpha.
     Extra,
+    Column,
+    Row,
 }
 
 #[derive(Clone, Copy)]

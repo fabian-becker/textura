@@ -4,8 +4,9 @@ use crate::graph::Shape;
 use std::f32::consts::TAU;
 
 /// What a pattern knows about the brick, tile, cell or piece at a point: a random id, the
-/// position measured from the center, and one more number. Indexed by `graph::Part`.
-pub(super) type Unit = [f32; 4];
+/// position measured from the center, one more number, and its column and row. Indexed by
+/// `graph::Part`.
+pub(super) type Unit = [f32; 6];
 
 pub(super) fn hash(x: i32, y: i32, seed: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x9e3779b1)
@@ -68,9 +69,10 @@ pub(super) fn bricks(
     // The half column that the brick has its middle in.
     let (i, j) = mesh.wrap(2 * i + 1 - (j & 1), j);
     let id = hash(i >> 1, j, seed);
+    let (half, row) = mesh.lines((i, j));
     (
         smooth((dx.min(dy) - gap * 0.5) / bevel),
-        [id, x - 0.5, y - 0.5, 0.0],
+        [id, x - 0.5, y - 0.5, 0.0, (half >> 1) as f32, row as f32],
     )
 }
 /// Relief of unstaggered tiles. Gap and bevel are fractions of the shorter tile side.
@@ -87,10 +89,14 @@ pub(super) fn grid(
     // Rounding can put a point just below 1 into the cell behind the last one.
     let (i, j) = mesh.wrap(i, j);
     let id = hash(i, j, seed ^ 0x6a09);
+    let (column, row) = mesh.lines((i, j));
     let (x, y) = (x - 0.5, y - 0.5);
     let dx = (0.5 - x.abs()) * width / short;
     let dy = (0.5 - y.abs()) * height / short;
-    (smooth((dx.min(dy) - gap * 0.5) / bevel), [id, x, y, 0.0])
+    (
+        smooth((dx.min(dy) - gap * 0.5) / bevel),
+        [id, x, y, 0.0, column as f32, row as f32],
+    )
 }
 
 /// Relief of regular hexagons with a corner on top, on a mesh of half columns. Rows are
@@ -118,7 +124,11 @@ pub(super) fn hexagons(
     let edge = 0.5 - dx.abs().max(dx.abs() * 0.5 + dy.abs() * ROW);
     let (i, j) = mesh.wrap(2 * column + (row & 1), row);
     let id = hash(i >> 1, j, seed ^ 0xbb67);
-    (smooth((edge - gap * 0.5) / bevel), [id, dx, dy, 0.0])
+    let (half, row) = mesh.lines((i, j));
+    (
+        smooth((edge - gap * 0.5) / bevel),
+        [id, dx, dy, 0.0, (half >> 1) as f32, row as f32],
+    )
 }
 /// Relief of planks laid crosswise, each `k` times as long as wide, on a mesh of plank widths.
 /// Along every row, `k` cells of a horizontal plank alternate with cells of `k` vertical ones,
@@ -146,7 +156,7 @@ pub(super) fn herringbone(
     let id = hash(i, j, seed ^ salt);
     (
         smooth((edge - gap * 0.5) / bevel),
-        [id, along / length - 0.5, across, 0.0],
+        [id, along / length - 0.5, across, 0.0, 0.0, 0.0],
     )
 }
 
@@ -157,7 +167,7 @@ pub(super) fn cells((u, v): (f32, f32), mesh: &Mesh, seed: u32) -> (f32, Unit) {
     let (column, row) = (cell(x).0, cell(y).0);
     let mut first = f32::INFINITY;
     let mut second = f32::INFINITY;
-    let mut nearest = [0.0; 4];
+    let mut nearest = [0.0; 6];
     for j in row - 2..=row + 2 {
         for (i, site) in (column - 2..=column + 2).zip(mesh.row(column - 2, j)) {
             let h = |k| hash(site.0, site.1, seed ^ k);
@@ -167,7 +177,7 @@ pub(super) fn cells((u, v): (f32, f32), mesh: &Mesh, seed: u32) -> (f32, Unit) {
             if d < first {
                 second = first;
                 first = d;
-                nearest = [h(0), -dx, -dy, d.sqrt()]
+                nearest = [h(0), -dx, -dy, d.sqrt(), 0.0, 0.0]
             } else if d < second {
                 second = d
             }

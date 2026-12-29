@@ -148,6 +148,11 @@ proportions of the map.
   with them always tile; there is no raw UV. Example, a flower on every tile:
   p = grid(4,4)  r = sqrt(p.x*p.x + p.y*p.y)  a = atan2(p.y, p.x)
   flower = smoothstep(0, 0.02, 0.3 + 0.1*cos(a*6) - r)
+- Bricks, tiles and hexagons also have p.col and p.row, whole numbers from 0 at the top left,
+  for what differs by row or alternates: stripe = mod(p.row, 2) tiles with an even number of rows.
+  A brick that crosses the edge has the same numbers on both sides. tone = fract(sin(p.row*127.1)*43758.5) is a random value
+  for each row; grid(6,0).id is one for each of 6 columns. Turned by rotate on maps that are not
+  square, columns that continue each other across an edge share a number.
 - at(field, x, y): the field at that point, counted from the tile center in tile widths.
   at(fbm(6,4), p.x*0.5 + p.id*9, p.y*0.5) gives every unit its own grain along its own axes.
 - scatter(stamp, n, options): copies of a stamp on n×n random places (1..256). A stamp is any
