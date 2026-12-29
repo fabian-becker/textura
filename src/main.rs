@@ -1,6 +1,7 @@
 mod export;
 mod files;
 mod glb;
+mod graph;
 mod image;
 mod lang;
 #[cfg(feature = "mcp")]
@@ -34,7 +35,7 @@ Included files and images are read from the folder of the program, or the curren
 
 /// The preview image and the names of all optional files that were written.
 fn evaluate(
-    program: &lang::Program,
+    program: &graph::Program,
     size: export::Size,
     out: Option<&Path>,
     options: export::Options,

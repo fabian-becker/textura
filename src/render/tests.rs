@@ -1,6 +1,7 @@
 use super::*;
+use crate::graph::{Alpha, Part, Transform};
 use crate::image::tests::{draw, draw_on};
-use crate::lang::{self, Alpha, Part, Transform};
+use crate::lang;
 use crate::source::{Files, Loaded};
 /// Compile a program that needs no files.
 fn compile(src: &str) -> Result<Program, String> {

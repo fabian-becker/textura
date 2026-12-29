@@ -1,6 +1,6 @@
 //! Scalar neighborhood effects. Distances in programs are fractions of the shorter tile side.
 use super::patterns::mix;
-use crate::lang::{Filter, Transform};
+use crate::graph::{Filter, Transform};
 use std::{f32::consts::FRAC_1_SQRT_2 as D, thread};
 
 const RAYS: [(f32, f32); 8] = [

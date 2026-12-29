@@ -1,6 +1,6 @@
 //! Post-process Sculta's UV-unwrapped, self-contained GLB 2.0 exports.
 //! Keep the original binary prefix, scene hierarchy, accessors and UVs intact.
-use crate::{lang::Alpha, render::Maps};
+use crate::{graph::Alpha, render::Maps};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
