@@ -3,7 +3,7 @@ use crate::{
     evaluate,
     export::{self, Options, Size, Target},
     files::Folder,
-    lang,
+    lang, render,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::{
@@ -194,6 +194,8 @@ fn render(
     };
     let program = lang::compile(src, &Folder::new(root))?;
     let (image, extra) = evaluate(&program, size, destination.as_deref(), options)?;
+    let warning = render::limit(&program, size.width, size.height);
+    let warning = warning.map_or_else(String::new, |text| format!("\nwarning: {text}"));
     let location = destination.map_or_else(
         || "preview only".into(),
         |dir| {
@@ -203,7 +205,7 @@ fn render(
     );
     Ok(vec![
         ContentBlock::text(format!(
-            "{size}, seed {}, {} nodes; {location}",
+            "{size}, seed {}, {} nodes; {location}{warning}",
             program.seed,
             program.nodes.len()
         )),

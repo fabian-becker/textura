@@ -138,7 +138,7 @@ impl Mesh {
     }
 }
 
-fn gcd(a: i64, b: i64) -> i64 {
+pub(super) fn gcd(a: i64, b: i64) -> i64 {
     if b == 0 { a.abs() } else { gcd(b, a % b) }
 }
 /// How many fit along a side, if `n` fit along a unit.

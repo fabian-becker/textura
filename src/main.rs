@@ -141,6 +141,9 @@ fn run() -> Result<(), String> {
         program.seed,
         out.join("preview.png").display()
     );
+    if let Some(warning) = render::limit(&program, size.width, size.height) {
+        eprintln!("textura: warning: {warning}");
+    }
     Ok(())
 }
 

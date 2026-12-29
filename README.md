@@ -112,6 +112,8 @@ textura eval brick-v1/material.tex --size 2048 --out brick-final
 - The parent directory must exist. Textura refuses to reuse an output directory.
 - Read outputs only after exit code 0. A failed bake or write may leave an
   incomplete directory.
+- A program with many filters can take too much memory at 4096 but not on a small preview.
+  `eval` then prints a warning that names the largest size that works, also over MCP.
 - `textura example` prints a working script.
 - `check` validates syntax and types without sampling. Field-dependent errors such
   as division by zero are caught during rendering.

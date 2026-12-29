@@ -129,6 +129,8 @@ proportions of the map.
   distance(mask) is the distance in tile widths to where mask reaches 0.5: 0 inside, 1 or
   more if it never does. glow = 1 - smoothstep(0, 0.03, distance(1 - tiles)) is a halo around the gaps.
   At most 16 filtered fields or 512 MiB with scatters and images (a 4096² field takes 64 MiB).
+  eval works on a small map even if a large one would exceed this, but then warns and names the
+  largest size that works.
 - bricks(evenRows, columns, gap, bevel): relief of staggered bricks.
   grid(columns, rows, gap, bevel): aligned tiles.
   hexagons(n, gap, bevel): about n across, corner up. n is rounded to a count that tiles and

@@ -132,6 +132,43 @@ fn stdio_session_and_cli_agree() {
 }
 
 #[test]
+fn a_preview_warns_of_sizes_that_do_not_work() {
+    let tmp = Scratch::new("mcp-limit");
+    let mut client = Client::start(tmp.path());
+    client.initialize();
+    let blurs = |count: usize| {
+        let blurs = (0..count).map(|i| format!(" + blur(noise({}), 0.01)", i + 1));
+        format!("pbr(albedo=0{})", blurs.collect::<String>())
+    };
+    let warning = "warning: the largest size that works is 3096x3096. Above it, line 1: filters, ";
+    let mut texts = [14, 8].map(|count| {
+        let content = client.call("eval", json!({"code":blurs(count),"size":32}), false);
+        assert_eq!(content[1]["type"], "image");
+        content[0]["text"].as_str().unwrap().to_owned()
+    });
+    assert!(
+        texts[0].starts_with("32x32, seed 0, ") && texts[0].contains(&format!("\n{warning}")),
+        "{}",
+        texts[0]
+    );
+    assert!(!texts[1].contains("warning"), "{}", texts[1]);
+    client.close();
+    // The CLI keeps it apart from the result.
+    texts = [14, 8].map(|count| {
+        let run = common::eval(tmp.path(), &blurs(count), &format!("b{count}"), &[]);
+        assert!(run.status.success());
+        assert!(run.stdout.starts_with(b"OK: 32x32, seed 0, "));
+        String::from_utf8(run.stderr).unwrap()
+    });
+    assert!(
+        texts[0].starts_with(&format!("textura: {warning}")),
+        "{}",
+        texts[0]
+    );
+    assert_eq!(texts[1], "");
+}
+
+#[test]
 fn maps_have_the_size_and_height_that_are_asked_for() {
     let tmp = Scratch::new("mcp-shape");
     let mut client = Client::start(tmp.path());

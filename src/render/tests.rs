@@ -267,6 +267,47 @@ fn filter_errors_and_resource_limits() {
     assert!(bake(&p, 16).is_ok());
 }
 #[test]
+fn a_small_map_tells_what_larger_ones_refuse() {
+    let blurs = |count: usize| {
+        let blurs = (0..count).map(|i| format!("\n+blur(noise({}),0.01)", i + 1));
+        compile(&format!("pbr(albedo=0{})", blurs.collect::<String>())).unwrap()
+    };
+    let show = |p: &Program, (width, height)| {
+        let warning = limit(p, width, height)?;
+        let (size, reason) = warning
+            .strip_prefix("the largest size that works is ")
+            .and_then(|rest| rest.split_once(". Above it, line "))
+            .unwrap_or_else(|| panic!("{warning}"));
+        assert!(reason.contains("512 MiB"), "{warning}");
+        let (width, height) = size.split_once('x').unwrap();
+        Some([width, height].map(|side| side.parse::<usize>().unwrap()))
+    };
+    // 8 fields fit at every size.
+    assert_eq!(show(&blurs(8), (64, 64)), None);
+    for (count, shape, unit, largest) in [
+        (9, (64, 64), [1, 1], [3861, 3861]),
+        (14, (64, 64), [1, 1], [3096, 3096]),
+        (14, (3096, 3096), [1, 1], [3096, 3096]),
+        (14, (100, 80), [5, 4], [3460, 2768]),
+        (14, (80, 100), [4, 5], [2768, 3460]),
+    ] {
+        let p = blurs(count);
+        assert_eq!(show(&p, shape), Some(largest), "{count} on {shape:?}");
+        // It works, and the next size of this shape does not.
+        let next = [largest[0] + unit[0], largest[1] + unit[1]];
+        assert!(rehearse(&p, &p.roots(), largest).is_ok());
+        assert!(rehearse(&p, &p.roots(), next).is_err());
+    }
+    // Half as high takes half the memory. No other size has the last shape.
+    assert_eq!(show(&blurs(14), (64, 32)), None);
+    assert_eq!(show(&blurs(14), (2049, 2048)), None);
+    // Stamps take memory as well, and their resolution doubles just above 1024.
+    let s = |seed: usize| format!("+scatter(disc(0.5,0.1),1,size=4,seed={seed}).mask");
+    let s = (0..13).map(s).collect::<String>();
+    let pieces = compile(&format!("pbr(albedo=0{s})")).unwrap();
+    assert_eq!(show(&pieces, (64, 64)), Some([1024, 1024]));
+}
+#[test]
 fn layers_mix_all_channels_and_clamp_mask() {
     let template = r##"
         a = surface(albedo="#ff0000", height=0.1, roughness=0, metallic=1)

@@ -3,6 +3,7 @@ mod patterns;
 mod scatter;
 mod scene;
 
+use crate::export::MAX_SIZE;
 use crate::graph::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use crate::image::Image;
 use filters::Field;
@@ -11,7 +12,7 @@ use patterns::{
     smooth,
 };
 use scatter::{Layout, Sprite};
-use scene::{Key, Scene, whole_squares};
+use scene::{Key, Scene, gcd, whole_squares};
 use std::{
     collections::HashMap,
     f32::consts::{SQRT_2, TAU},
@@ -242,6 +243,14 @@ impl Scene<'_> {
     }
 }
 impl Program {
+    /// The nodes that the maps show.
+    fn roots(&self) -> Vec<usize> {
+        let mut roots = vec![self.albedo, self.height, self.metallic, self.roughness];
+        roots.extend(self.ao);
+        roots.extend(self.emission.map(|(color, _)| color));
+        roots.extend(self.opacity.map(|(mask, _)| mask));
+        roots
+    }
     fn pixel(&self, values: &[Rgb]) -> Pixel {
         Pixel {
             albedo: values[self.albedo].map(byte),
@@ -661,16 +670,32 @@ fn rehearse(program: &Program, roots: &[usize], map: [usize; 2]) -> Result<(), S
     })
 }
 
+/// For a program that fits a map of this size: a warning if it is refused on larger ones, which
+/// names the largest that works. Only sizes of exactly the same shape are tried, and nothing is
+/// drawn.
+pub fn limit(program: &Program, width: usize, height: usize) -> Option<String> {
+    let roots = program.roots();
+    let unit = gcd(width as i64, height as i64) as usize;
+    let shape = [width / unit, height / unit];
+    let map = |unit: usize| shape.map(|side| side * unit);
+    let refused = |unit: usize| rehearse(program, &roots, map(unit)).err();
+    let (mut fits, mut fails) = (unit, MAX_SIZE / shape[0].max(shape[1]));
+    let mut error = refused(fails)?;
+    while fails - fits > 1 {
+        let middle = (fits + fails) / 2;
+        match refused(middle) {
+            Some(reason) => (fails, error) = (middle, reason),
+            None => fits = middle,
+        }
+    }
+    let [width, height] = map(fits);
+    Some(format!(
+        "the largest size that works is {width}x{height}. Above it, {error}"
+    ))
+}
+
 pub fn bake(program: &Program, width: usize, height: usize) -> Result<Maps, String> {
-    let mut roots = vec![
-        program.albedo,
-        program.height,
-        program.metallic,
-        program.roughness,
-    ];
-    roots.extend(program.ao);
-    roots.extend(program.emission.map(|(color, _)| color));
-    roots.extend(program.opacity.map(|(mask, _)| mask));
+    let roots = program.roots();
     let map = [width, height];
     rehearse(program, &roots, map)?;
     let scene = Scene::new(program, width, height);
