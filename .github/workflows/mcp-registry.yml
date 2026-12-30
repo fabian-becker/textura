@@ -14,7 +14,7 @@ jobs:
     env:
       MCP_PUBLISHER_VERSION: v1.8.34
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Sync version in server.json with the tag
         run: |
