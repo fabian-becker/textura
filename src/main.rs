@@ -19,14 +19,17 @@ use std::{
 fn help() -> String {
     format!(
         "Textura — procedural material compiler
-  textura check <file.tex|->
+  textura check <file.tex|-> [--seed 7] [--set name=value]...
   textura eval  <file.tex|-> --out <new-directory> [--size {} | --size 1024x512]
                 [--target maps|orm|godot] [--mesh model.glb [--slot material-name]]
+                [--seed 7] [--set name=value]...
   textura example
   textura --help | --version
 
 Use - to read from stdin. Size: {}..{} pixels, square or width x height. Existing
 directories are never overwritten.
+--seed and --set render a variant: another seed, or another number or color such as #a04c34
+for a constant that the program defines.
 Included files and images are read from the folder of the program, or the current one with -.",
         export::DEFAULT_SIZE,
         export::MIN_SIZE,
@@ -40,12 +43,12 @@ fn wants_help(command: &str, args: &[String]) -> bool {
         || cfg!(feature = "mcp") && command == "mcp";
     // The first argument is the file, so options start at the second.
     let is_value = |i: usize| {
-        command == "eval"
-            && i > 1
-            && matches!(
-                args[i - 1].as_str(),
-                "--size" | "--target" | "--mesh" | "--slot" | "--out"
-            )
+        i > 1
+            && match args[i - 1].as_str() {
+                "--size" | "--target" | "--mesh" | "--slot" | "--out" => command == "eval",
+                "--seed" | "--set" => matches!(command, "check" | "eval"),
+                _ => false,
+            }
     };
     let mut args = args.iter().enumerate();
     known && args.any(|(i, arg)| matches!(arg.as_str(), "-h" | "--help") && !is_value(i))
@@ -115,6 +118,7 @@ fn run() -> Result<(), String> {
     let mut size = export::Size::new(export::DEFAULT_SIZE, None)?;
     let mut out = None;
     let mut options = export::Options::default();
+    let mut overrides = lang::Overrides::default();
     while let Some(flag) = args.next() {
         match (command.as_str(), flag.as_str()) {
             ("eval", "--size") => size = args.next().ok_or("missing size")?.parse()?,
@@ -129,6 +133,17 @@ fn run() -> Result<(), String> {
                 out = Some(PathBuf::from(
                     args.next().ok_or("missing output directory")?,
                 ))
+            }
+            (_, "--seed") => {
+                let seed = args.next().ok_or("missing seed")?.parse();
+                overrides.seed = Some(seed.map_err(|_| "expected --seed 0..4294967295")?)
+            }
+            (_, "--set") => {
+                let set = args.next().ok_or("missing name=value")?;
+                let (name, value) = set.split_once('=').ok_or("expected --set name=value")?;
+                overrides
+                    .set
+                    .push((name.trim().into(), value.trim().into()))
             }
             _ => return Err(format!("unexpected argument: {flag}")),
         }
@@ -156,7 +171,9 @@ fn run() -> Result<(), String> {
     if src.len() > source::MAX_BYTES {
         return Err(format!("source exceeds {} bytes", source::MAX_BYTES));
     }
-    let program = lang::compile(&src, &files::Folder::new(folder))?;
+    let folder = files::Folder::new(folder);
+    let src = lang::variant(&src, &overrides, &folder)?;
+    let program = lang::compile(&src, &folder)?;
     if command == "check" {
         println!("OK: {} nodes, seed {}", program.nodes.len(), program.seed);
         return Ok(());

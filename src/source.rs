@@ -55,7 +55,7 @@ pub struct Source {
 }
 
 /// Length of the number at the start of `s`. The dots of a range are not part of it.
-fn number(s: &str) -> usize {
+pub fn number(s: &str) -> usize {
     let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
     let whole = digits(s);
     let rest = &s[whole..];
@@ -266,6 +266,10 @@ impl Source {
     }
     fn error(&self, here: (usize, usize), message: &str) -> String {
         format!("{}: {message}", self.name(here))
+    }
+    /// Whether a line of the text comes from an included file.
+    pub fn is_included(&self, line: usize) -> bool {
+        self.lines.get(line - 1).is_some_and(|origin| origin.0 > 0)
     }
     /// How an error message names a place.
     pub fn describe(&self, place: Place) -> String {

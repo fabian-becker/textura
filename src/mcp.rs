@@ -15,6 +15,7 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{
+    collections::BTreeMap,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -27,11 +28,37 @@ const MAX_OUT_NAME: usize = 80;
 type Reply = Result<Vec<ContentBlock>, String>;
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(untagged)]
+enum Literal {
+    Number(f64),
+    Color(String),
+}
+type Set = Option<BTreeMap<String, Literal>>;
+fn overrides(seed: Option<u32>, set: Set) -> lang::Overrides {
+    let text = |value| match value {
+        Literal::Number(n) => n.to_string(),
+        Literal::Color(text) => text,
+    };
+    let set = set.unwrap_or_default().into_iter();
+    lang::Overrides {
+        seed,
+        set: set.map(|(name, value)| (name, text(value))).collect(),
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Eval {
     /// Complete Textura program. Replaces the active source on success. Included files and
     /// images are read from the configured output root.
     code: String,
+    /// Optional seed (u32) that replaces the one in code, or adds one. The active source
+    /// becomes the program with this seed.
+    seed: Option<u32>,
+    /// Optional new values for constants that code defines at its top level, by name: numbers or
+    /// "#RRGGBB" colors, such as {"clay": "#a04c34", "rows": 8}. The active source becomes the
+    /// program with these values. Not for fields, names inside a fn or in included files.
+    set: Set,
     /// Map resolution, 16..4096. Defaults to 256. Square, unless height is given as well.
     size: Option<usize>,
     /// Optional height in pixels for a map that is not square; size is then its width.
@@ -50,6 +77,11 @@ struct Eval {
 struct Export {
     /// New folder name (ASCII letters, digits, underscores or hyphens).
     out: String,
+    /// Optional seed (u32) for this export only, in place of the one in the active source.
+    seed: Option<u32>,
+    /// Optional new values for top-level constants of the active source, as in eval, for this
+    /// export only: the active source and the history stay as they are.
+    set: Set,
     /// Defaults to 2048. Square, unless height is given as well.
     size: Option<usize>,
     /// Optional height in pixels for a map that is not square; size is then its width.
@@ -220,16 +252,18 @@ impl Textura {
     )]
     async fn eval(&self, Parameters(req): Parameters<Eval>) -> CallToolResult {
         self.run(move |session, root| {
+            let changes = overrides(req.seed, req.set);
+            let code = lang::variant(&req.code, &changes, &Folder::new(&root))?;
             let result = render(
                 root,
-                &req.code,
+                &code,
                 Size::new(req.size.unwrap_or(export::DEFAULT_SIZE), req.height)?,
                 req.out,
                 req.target,
                 req.mesh,
                 req.slot,
             )?;
-            session.remember(req.code);
+            session.remember(code);
             Ok(result)
         })
         .await
@@ -246,13 +280,15 @@ impl Textura {
         .await
     }
     #[tool(
-        description = "Bake the active material at final resolution into a new output folder. Returns the preview and output location."
+        description = "Bake the active material at final resolution into a new output folder. With seed or set, bake a variant of it. Returns the preview and output location."
     )]
     async fn export(&self, Parameters(req): Parameters<Export>) -> CallToolResult {
         self.run(move |session, root| {
+            let changes = overrides(req.seed, req.set);
+            let code = lang::variant(session.current()?, &changes, &Folder::new(&root))?;
             render(
                 root,
-                session.current()?,
+                &code,
                 Size::new(req.size.unwrap_or(export::DEFAULT_EXPORT_SIZE), req.height)?,
                 Some(req.out),
                 req.target,
