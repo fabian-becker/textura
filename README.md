@@ -109,6 +109,7 @@ Iterate by editing `brick-v1/material.tex` and rerunning into a **new** director
 textura eval brick-v1/material.tex --size 2048 --out brick-final
 ```
 
+- `--seed` and `--set` render [variants](#variants) without editing the source.
 - `--size 1024x512` renders a map that is [not square](#maps-that-are-not-square).
 - The parent directory must exist. Textura refuses to reuse an output directory.
 - Read outputs only after exit code 0. A failed bake or write may leave an
@@ -152,9 +153,9 @@ Omit `out` for a memory-only preview.
 
 | Tool | Arguments and behavior |
 |---|---|
-| `eval` | `code`, optional `size` (256), optional `height` for maps that are not square, optional `out`. Only successful renders replace the active source. |
+| `eval` | `code`, optional `size` (256), optional `height` for maps that are not square, optional `out`, optional `seed` and `set` for a [variant](#variants), which becomes the active program. Only successful renders replace the active source. |
 | `inspect` | No arguments. Returns the active program and the [language reference](docs/language.md). |
-| `export` | `out`, optional `size` (2048) and `height`. Re-bakes the active program and returns a preview. |
+| `export` | `out`, optional `size` (2048) and `height`. Re-bakes the active program and returns a preview. Optional `seed` and `set` bake a variant and leave the active program as it is. |
 | `tx` | `action`: `checkpoint`, `rollback`, `undo` (8 prior sources), or `reset`. Never modifies exported files. |
 
 Images and included files are read from the output root and nowhere else.
@@ -338,6 +339,27 @@ pbr(moss(stone, 0.5))
 it. An included file holds definitions only. Its path starts at the file that includes it, or
 at the working directory for a program from standard input, and cannot leave that folder. The
 exported `material.tex` contains the included text and needs no other file.
+
+### Variants
+
+Give the values that may vary a name, and change them from outside:
+
+```text
+clay = "#783726"
+rows = 8
+b = bricks(rows, 4, 0.065, 0.085)
+pbr(albedo=clay * (0.6 + b.id * 0.4), height=b)
+```
+
+```sh
+textura eval wall.tex --out wall-blue --seed 7 --set clay=#34567a --set rows=12
+```
+
+`--set` replaces a constant that the program defines outside of functions with a number or a
+`#RRGGBB` color. `--seed` replaces the seed or adds one. `check` takes both, too, and over MCP
+they are the fields `"seed": 7` and `"set": {"clay": "#34567a", "rows": 12}`. The exported
+`material.tex` is the changed program and gives the same maps without any options. Constants
+from included files cannot be set, except in an exported `material.tex`, which contains them.
 
 ### Images
 

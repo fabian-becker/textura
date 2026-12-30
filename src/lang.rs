@@ -2,6 +2,7 @@
 mod builtins;
 mod nodes;
 mod surface;
+mod variant;
 
 use crate::{
     graph::{Alpha, Id, Op, Part, Program, Scatter},
@@ -10,6 +11,7 @@ use crate::{
 };
 use std::{collections::HashMap, ops::Range, sync::Arc};
 use surface::{NO_EMISSION, OPAQUE, Surface};
+pub use variant::{Overrides, variant};
 
 type Result<T> = std::result::Result<T, String>;
 /// Parentheses, layers and function calls within each other.
@@ -42,6 +44,8 @@ struct Parser<'a> {
     pos: usize,
     /// Each global with the number of names defined before it.
     names: HashMap<&'a str, (usize, Value)>,
+    /// The tokens of the value of each global.
+    spans: HashMap<&'a str, Range<usize>>,
     functions: HashMap<&'a str, Function<'a>>,
     defined: usize,
     calls: Vec<Call<'a>>,
@@ -64,37 +68,7 @@ struct Parser<'a> {
 
 pub fn compile(src: &str, files: &dyn Files) -> Result<Program> {
     let source = Source::link(src, files)?;
-    let mut words = Vec::new();
-    for (i, line) in source.text.lines().enumerate() {
-        for token in tokens(line) {
-            let place = Place {
-                line: i + 1,
-                call: None,
-            };
-            let (_, word) = token.map_err(|e| format!("{}: {e}", source.describe(place)))?;
-            words.push((word, i + 1));
-        }
-    }
-    words.push(("", source.text.lines().count().max(1)));
-    let mut p = Parser {
-        tokens: words,
-        pos: 0,
-        names: HashMap::new(),
-        functions: HashMap::new(),
-        defined: 0,
-        calls: vec![],
-        replayed: 0,
-        nodes: vec![],
-        uvs: vec![],
-        places: vec![],
-        colors: vec![],
-        constants: vec![],
-        scatters: vec![],
-        cover: 0.0,
-        assets: &source.assets,
-        images: vec![],
-        loaded: vec![],
-    };
+    let mut p = Parser::new(&source)?;
     let result = p.program();
     let place = p.place();
     match result {
@@ -102,8 +76,50 @@ pub fn compile(src: &str, files: &dyn Files) -> Result<Program> {
         Err(message) => Err(format!("{}: {message}", source.describe(place))),
     }
 }
+/// The parts of a color such as #ff8000, without its quotes.
+fn rgb(text: &str) -> Option<[f32; 3]> {
+    let hex = text
+        .strip_prefix('#')
+        .filter(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()))?;
+    let part = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f32 / 255.0;
+    Some([0, 2, 4].map(part))
+}
 
 impl<'a> Parser<'a> {
+    fn new(source: &'a Source) -> Result<Self> {
+        let mut words = Vec::new();
+        for (i, line) in source.text.lines().enumerate() {
+            for token in tokens(line) {
+                let place = Place {
+                    line: i + 1,
+                    call: None,
+                };
+                let (_, word) = token.map_err(|e| format!("{}: {e}", source.describe(place)))?;
+                words.push((word, i + 1));
+            }
+        }
+        words.push(("", source.text.lines().count().max(1)));
+        Ok(Parser {
+            tokens: words,
+            pos: 0,
+            names: HashMap::new(),
+            spans: HashMap::new(),
+            functions: HashMap::new(),
+            defined: 0,
+            calls: vec![],
+            replayed: 0,
+            nodes: vec![],
+            uvs: vec![],
+            places: vec![],
+            colors: vec![],
+            constants: vec![],
+            scatters: vec![],
+            cover: 0.0,
+            assets: &source.assets,
+            images: vec![],
+            loaded: vec![],
+        })
+    }
     fn peek(&self) -> &'a str {
         self.tokens[self.pos].0
     }
@@ -150,7 +166,8 @@ impl<'a> Parser<'a> {
         }
         self.expect(",").map(|()| true)
     }
-    fn program(&mut self) -> Result<Program> {
+    /// Everything up to the final `pbr`. Returns the seed, if there is one.
+    fn definitions(&mut self) -> Result<Option<u32>> {
         let mut seed = None;
         while !self.eat("pbr") {
             match (self.peek(), self.next()) {
@@ -164,6 +181,10 @@ impl<'a> Parser<'a> {
                 _ => self.assignment(0)?,
             }
         }
+        Ok(seed)
+    }
+    fn program(&mut self) -> Result<Program> {
+        let seed = self.definitions()?;
         self.expect("(")?;
         let (surface, finish) = self.channels(true, 0)?;
         if !self.peek().is_empty() {
@@ -229,11 +250,13 @@ impl<'a> Parser<'a> {
             ));
         }
         self.expect("=")?;
+        let start = self.pos;
         let value = self.value(0, depth)?;
         if let Some(call) = self.calls.last_mut() {
             call.names.insert(name, value);
         } else {
             self.names.insert(name, (self.defined, value));
+            self.spans.insert(name, start..self.pos);
             self.defined += 1;
         }
         Ok(())
@@ -400,13 +423,8 @@ impl<'a> Parser<'a> {
             "scatter" if self.eat("(") => self.scatter(depth)?,
             "image" if self.eat("(") => self.image(depth)?,
             _ if t.starts_with('"') => {
-                let hex = t
-                    .trim_matches('"')
-                    .strip_prefix('#')
-                    .filter(|v| v.len() == 6 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-                    .ok_or("expected color \"#RRGGBB\"")?;
-                let part = |i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap() as f32 / 255.0;
-                self.push(Op::Color([0, 2, 4].map(part)))?
+                let color = rgb(t.trim_matches('"')).ok_or("expected color \"#RRGGBB\"")?;
+                self.push(Op::Color(color))?
             }
             _ if t.as_bytes()[0].is_ascii_digit() => {
                 let n = t.parse::<f32>().ok().filter(|x| x.is_finite());

@@ -250,3 +250,66 @@ fn maps_have_the_size_and_height_that_are_asked_for() {
         assert_eq!(read("cli"), read("wide"), "map mismatch: {name}");
     }
 }
+
+#[test]
+fn eval_keeps_a_variant_and_export_does_not() {
+    let tmp = Scratch::new("mcp-variant");
+    let mut client = Client::start(tmp.path());
+    client.initialize();
+    let mut call = |name: &str, args: Value, err: bool| {
+        let content = client.call(name, args, err);
+        content[0]["text"].as_str().unwrap().to_owned()
+    };
+    let src = "seed = 1\ntone = \"#a04c34\"\nn = 4\nh = noise(n)\npbr(albedo=tone * h, height=h)";
+    let first = "seed = 5\ntone = \"#3466a0\"\nn = 8\nh = noise(n)\npbr(albedo=tone * h, height=h)";
+    let set = json!({"tone":"#3466a0","n":8});
+    call("eval", json!({"code":src,"size":32}), false);
+    let args = json!({"code":src,"size":32,"seed":5,"set":set,"out":"a"});
+    assert!(call("eval", args, false).starts_with("32x32, seed 5, "));
+    let active = format!("Active source:\n{first}\n\n");
+    assert!(call("inspect", json!({}), false).starts_with(&active));
+    // Numbers are written as the language has them, without an exponent.
+    let args = json!({"out":"b","size":32,"seed":6,"set":{"n":2,"tone":-1e-7}});
+    assert!(call("export", args, false).starts_with("32x32, seed 6, "));
+    let read = |file: &str| fs::read(tmp.path().join(file)).unwrap();
+    let second = first
+        .replace("seed = 5", "seed = 6")
+        .replace("n = 8", "n = 2");
+    let second = second.replace("\"#3466a0\"", "-0.0000001");
+    assert_eq!(read("b/material.tex"), second.as_bytes());
+    for (args, message) in [
+        (
+            json!({"set":{"h":1}}),
+            "cannot set 'h': its value on line 4 is not",
+        ),
+        (
+            json!({"set":{"m":1}}),
+            "cannot set 'm': the program does not",
+        ),
+        (json!({"set":{"n":0}}), "line 4: expected integer"),
+        (json!({"set":{"n":1e300}}), "cannot set 'n': "),
+        (json!({"set":{"n":"2 m = 3"}}), "cannot set 'n': "),
+    ] {
+        for (name, key, value) in [("eval", "code", src), ("export", "out", "bad")] {
+            let mut args = args.clone();
+            args[key] = value.into();
+            let error = call(name, args, true);
+            assert!(error.contains(message), "{error}");
+        }
+    }
+    assert!(!tmp.path().join("bad").exists());
+    // Neither the export nor an error has changed the source or its history.
+    assert!(call("inspect", json!({}), false).starts_with(&active));
+    call("export", json!({"out":"c","size":32}), false);
+    assert_eq!(call("tx", json!({"action":"undo"}), false), src);
+    client.close();
+    for (source, out) in [("a", "a2"), ("b", "b2")] {
+        let source = String::from_utf8(read(&format!("{source}/material.tex"))).unwrap();
+        assert!(common::eval(tmp.path(), &source, out, &[]).status.success());
+    }
+    for name in ["albedo", "normal", "height", "preview"] {
+        let read = |out: &str| read(&format!("{out}/{name}.png"));
+        assert!(read("a") == read("a2") && read("b") == read("b2"), "{name}");
+        assert!(read("a") == read("c") && read("a") != read("b"), "{name}");
+    }
+}

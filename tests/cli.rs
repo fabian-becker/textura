@@ -194,3 +194,88 @@ fn help_does_not_hide_wrong_arguments() {
         );
     }
 }
+
+#[test]
+fn variants_are_exported_as_programs_that_need_no_options() {
+    let tmp = Scratch::new("variant");
+    let root = tmp.path();
+    let src = "clay = \"#a04c34\"\nrows = 4\nlow = 0.1 * 2\n\
+         b = bricks(rows, 3, 0.1, 0.1)\npbr(albedo=clay * noise(5), height=b, roughness=low + b.id)\n";
+    let args = [
+        "--set",
+        "clay=#3466a0",
+        "--seed",
+        "9",
+        "--set",
+        "rows=8",
+        "--set",
+        "low=-0.25",
+    ];
+    let bake = |src: &str, out: &str, args: &[&str]| {
+        let run = eval(root, src, out, args);
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{error}");
+        String::from_utf8(run.stdout).unwrap()
+    };
+    assert!(bake(src, "a", &args).starts_with("OK: 32x32, seed 9, "));
+    let expected = src
+        .replace("clay = \"#a04c34\"", "seed = 9 clay = \"#3466a0\"")
+        .replace("rows = 4", "rows = 8")
+        .replace("0.1 * 2", "-0.25");
+    let source = fs::read_to_string(root.join("a/material.tex")).unwrap();
+    assert_eq!(source, expected);
+    bake(&source, "b", &[]);
+    bake(src, "plain", &[]);
+    for entry in fs::read_dir(root.join("a")).unwrap() {
+        let name = entry.unwrap().file_name();
+        let read = |out: &str| fs::read(root.join(out).join(&name)).unwrap();
+        assert!(read("a") == read("b"), "{name:?} differs");
+        if name != "metallic.png" {
+            assert!(read("a") != read("plain"), "{name:?} is the same");
+        }
+    }
+    let plain = fs::read_to_string(root.join("plain/material.tex")).unwrap();
+    assert_eq!(plain, src);
+
+    fs::write(root.join("a.tex"), src).unwrap();
+    let run = textura(
+        root,
+        &["check", "a.tex", "--seed", "3", "--set", "rows = 2"],
+    );
+    assert!(run.stdout.ends_with(b"nodes, seed 3\n"));
+    for (args, message) in [
+        (&["--set", "rows=3"][..], "line 4: "),
+        (
+            &["--set", "b=3"],
+            "cannot set 'b': its value on line 4 is not",
+        ),
+        (
+            &["--set", "row=3"],
+            "cannot set 'row': the program does not",
+        ),
+        (
+            &["--set", "rows=2 x=3"],
+            "cannot set 'rows': \"2 x=3\" is neither",
+        ),
+        (
+            &["--set", "rows=2", "--set", "rows=2"],
+            "'rows': it is given twice",
+        ),
+        (&["--set", "rows"], "expected --set name=value"),
+        (&["--set"], "missing name=value"),
+        // The value of an option, not a flag.
+        (&["--set", "--help"], "expected --set name=value"),
+        (&["--seed", "-1"], "expected --seed 0..4294967295"),
+        (&["--seed", "4294967296"], "expected --seed 0..4294967295"),
+        (&["--seed"], "missing seed"),
+    ] {
+        for command in ["check", "eval"] {
+            let run = textura(root, &[&[command, "a.tex"], args].concat());
+            let error = String::from_utf8_lossy(&run.stderr);
+            assert!(
+                !run.status.success() && error.contains(message),
+                "{args:?}: {error}"
+            );
+        }
+    }
+}

@@ -241,3 +241,50 @@ fn programs_without_includes_are_exported_unchanged() {
     let source = fs::read_to_string(tmp.path().join("a/material.tex")).unwrap();
     assert_eq!(source, program);
 }
+
+#[test]
+fn variants_change_the_program_and_not_its_includes() {
+    let tmp = Scratch::new("variant-include");
+    let root = tmp.path();
+    write(root, LIBRARY);
+    draw(root, "grain.png", "noise(4)");
+    let program = "include \"mats/lib/more/tint.tex\" gray = 0.5 // include\n\
+         g = image(\"grain.png\")\npbr(albedo=tint * gray, height=g.gray)\n";
+    let args = ["--set", "gray=0.75", "--seed", "3"];
+    let run = eval(root, program, "a", &args);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let source = fs::read_to_string(root.join("a/material.tex")).unwrap();
+    assert!(source.contains("seed = 3") && source.contains("gray = 0.75 // include"));
+    bake(root, "a/material.tex", "again").unwrap();
+    assert_same_files(&root.join("a"), &root.join("again"));
+
+    let set = ["--set", "tint=#ffffff"];
+    let error = String::from_utf8(eval(root, program, "never", &set).stderr).unwrap();
+    let message = "cannot set 'tint': mats/lib/more/tint.tex line 1 defines it";
+    assert!(error.contains(message), "{error}");
+    let run = Command::new(env!("CARGO_BIN_EXE_textura"))
+        .current_dir(root)
+        .args(["check", "a/material.tex"])
+        .args(set)
+        .output()
+        .unwrap();
+    assert!(run.status.success());
+
+    // The active source keeps its paths, so it can be changed and exported again.
+    #[cfg(feature = "mcp")]
+    {
+        use serde_json::json;
+        let mut client = common::Client::start(root);
+        client.initialize();
+        let args = json!({"code": program, "size": 32, "seed": 3, "set": {"gray": 0.25}});
+        client.call("eval", args, false);
+        let args = json!({"size": 32, "out": "b", "set": {"gray": 0.75}});
+        client.call("export", args, false);
+        assert_same_files(&root.join("a"), &root.join("b"));
+        client.close();
+    }
+}

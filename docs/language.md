@@ -103,6 +103,12 @@ proportions of the map.
 - include "lib/aging.tex" inserts the definitions in another file, which has no seed or pbr.
   Paths start at the file they are in (over MCP: at the output root) and stay below it. The
   exported material.tex contains the included text, so it works alone.
+- Variants: eval and check take --seed 7 and any number of --set name=value, MCP eval and export
+  take seed and set ({"clay": "#a04c34", "rows": 8}). set replaces a top-level constant (a
+  number, a color or math on them) with a number or color, so name what may vary:
+  clay = "#783726". Fields, names inside a fn and names from included files cannot be set. The
+  exported material.tex is the changed program. It also contains the included text, so there
+  those names can be set. MCP eval makes the variant the active source; export leaves it alone.
 - image("photo.png") is a color field: the picture once over the whole tile, on longer maps
   as often as its proportions fit. Its .gray and
   .alpha are scalars, so image("relief.png").gray is a height map. Paths are as for include;
