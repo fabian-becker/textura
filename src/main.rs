@@ -23,6 +23,7 @@ fn help() -> String {
   textura eval  <file.tex|-> --out <new-directory> [--size {} | --size 1024x512]
                 [--target maps|orm|godot] [--mesh model.glb [--slot material-name]]
   textura example
+  textura --help | --version
 
 Use - to read from stdin. Size: {}..{} pixels, square or width x height. Existing
 directories are never overwritten.
@@ -31,6 +32,23 @@ Included files and images are read from the folder of the program, or the curren
         export::MIN_SIZE,
         export::MAX_SIZE
     )
+}
+
+/// Whether `args` of `command` ask for help. The value of an option is never a flag.
+fn wants_help(command: &str, args: &[String]) -> bool {
+    let known = matches!(command, "check" | "eval" | "example")
+        || cfg!(feature = "mcp") && command == "mcp";
+    // The first argument is the file, so options start at the second.
+    let is_value = |i: usize| {
+        command == "eval"
+            && i > 1
+            && matches!(
+                args[i - 1].as_str(),
+                "--size" | "--target" | "--mesh" | "--slot" | "--out"
+            )
+    };
+    let mut args = args.iter().enumerate();
+    known && args.any(|(i, arg)| matches!(arg.as_str(), "-h" | "--help") && !is_value(i))
 }
 
 /// The preview image and the names of all optional files that were written.
@@ -59,7 +77,12 @@ fn evaluate(
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    let command = args.next().unwrap_or_default();
+    let mut command = args.next().unwrap_or_default();
+    let args: Vec<_> = args.collect();
+    if wants_help(&command, &args) {
+        command = "--help".into();
+    }
+    let mut args = args.into_iter();
     match command.as_str() {
         #[cfg(feature = "mcp")]
         "mcp" => {
@@ -80,6 +103,10 @@ fn run() -> Result<(), String> {
             println!("{}", help());
             #[cfg(feature = "mcp")]
             println!("  textura mcp <existing-output-root>");
+            return Ok(());
+        }
+        "-V" | "--version" => {
+            println!("textura {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         _ => return Err(help()),

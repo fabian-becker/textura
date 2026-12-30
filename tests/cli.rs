@@ -1,6 +1,18 @@
 mod common;
 use common::{Scratch, eval};
-use std::fs;
+use std::{
+    fs,
+    process::{Command, Output, Stdio},
+};
+
+fn textura(root: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_textura"))
+        .current_dir(root)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
 
 #[test]
 fn reproducible_stdin_exports_and_overwrite_guard() {
@@ -120,5 +132,65 @@ fn errors_come_before_the_whole_source_is_read() {
             "{args:?}: {error}"
         );
         assert!(!tmp.path().join("out").exists());
+    }
+}
+
+#[test]
+fn help_and_version_go_to_stdout() {
+    let tmp = Scratch::new("help");
+    let help = textura(tmp.path(), &["--help"]).stdout;
+    assert!(help.starts_with("Textura — ".as_bytes()));
+    let version = format!("textura {}\n", env!("CARGO_PKG_VERSION")).into_bytes();
+    let mut cases = vec![
+        (&["-h"][..], &help),
+        (&["check", "--help"], &help),
+        (&["check", "missing.tex", "-h"], &help),
+        (&["eval", "--help"], &help),
+        (&["eval", "-h"], &help),
+        (&["eval", "missing.tex", "--help"], &help),
+        (&["eval", "-", "--out", "out", "--help"], &help),
+        (&["eval", "--size", "64", "--help"], &help),
+        (&["example", "--help"], &help),
+        (&["--version"], &version),
+        (&["-V"], &version),
+    ];
+    if cfg!(feature = "mcp") {
+        cases.push((&["mcp", "--help"], &help));
+        cases.push((&["mcp", ".", "-h"], &help));
+    }
+    for (args, expected) in cases {
+        let run = textura(tmp.path(), args);
+        assert!(run.status.success() && run.stderr.is_empty(), "{args:?}");
+        assert_eq!(&run.stdout, expected, "{args:?}");
+    }
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn help_does_not_hide_wrong_arguments() {
+    let tmp = Scratch::new("arguments");
+    for (args, message) in [
+        (&["unknown"][..], "Textura — "),
+        (&["unknown", "--help"], "Textura — "),
+        (
+            &["check", "missing.tex", "--bad"],
+            "unexpected argument: --bad",
+        ),
+        (
+            &["check", "missing.tex", "--version"],
+            "unexpected argument: --version",
+        ),
+        // The value of an option, not a flag.
+        (
+            &["eval", "missing.tex", "--size", "--help"],
+            "expected --size",
+        ),
+    ] {
+        let run = textura(tmp.path(), args);
+        let error = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            !run.status.success() && run.stdout.is_empty() && error.contains(message),
+            "{args:?}: {error}"
+        );
     }
 }
