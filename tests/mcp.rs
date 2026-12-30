@@ -172,6 +172,48 @@ fn engine_targets_work_over_mcp() {
 }
 
 #[test]
+fn calls_wait_for_the_ones_before_them() {
+    let tmp = Scratch::new("mcp-queue");
+    let mut client = Client::start(tmp.path());
+    client.initialize();
+    let eval = |args: Value| json!({"name":"eval","arguments":args});
+    let slow = "pbr(albedo=fbm(4, 8))";
+    let ids = [
+        json!({"code":slow,"size":512}),
+        json!({"code":"pbr(albedo=0.1)","size":16}),
+        json!({"code":"pbr(albedo=0.2)","size":16}),
+    ]
+    .map(|args| client.send("tools/call", eval(args)));
+    for id in ids {
+        let reply = client.receive();
+        assert_eq!(reply["id"], id);
+        assert_ne!(reply["result"]["isError"], true, "{reply}");
+    }
+    let active = client.call("inspect", json!({}), false);
+    let active = active[0]["text"].as_str().unwrap();
+    assert!(active.starts_with("Active source:\npbr(albedo=0.2)\n"));
+
+    // A call that is cancelled while it waits does nothing.
+    client.send("tools/call", eval(json!({"code":slow,"size":512})));
+    let args = json!({"code":"pbr(albedo=0.3)","size":16,"out":"never"});
+    let id = client.send("tools/call", eval(args));
+    client.send("notifications/cancelled", json!({"requestId":id}));
+    let last = client.send(
+        "tools/call",
+        json!({"name":"tx","arguments":{"action":"undo"}}),
+    );
+    let reply = loop {
+        let reply = client.receive();
+        if reply["id"] == last {
+            break reply;
+        }
+    };
+    assert_eq!(reply["result"]["content"][0]["text"], "pbr(albedo=0.2)");
+    assert!(!tmp.path().join("never").exists());
+    client.close();
+}
+
+#[test]
 fn a_preview_warns_of_sizes_that_do_not_work() {
     let tmp = Scratch::new("mcp-limit");
     let mut client = Client::start(tmp.path());

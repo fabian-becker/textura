@@ -8,18 +8,16 @@ use crate::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::{
-    ServerHandler, ServiceExt,
+    RoleServer, ServerHandler, ServiceExt,
     handler::server::wrapper::Parameters,
     model::{CallToolResult, ContentBlock, Icon, Implementation, ServerCapabilities, ServerConfig},
+    service::RequestContext,
     tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
-use std::{
-    collections::BTreeMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use tokio::sync::Mutex;
 
 /// Entries kept in the session history, including the active one.
 const MAX_HISTORY: usize = 9;
@@ -154,21 +152,20 @@ struct Textura {
     state: Arc<Mutex<Session>>,
 }
 impl Textura {
-    // Never block the protocol event loop with a bake. Avoid racing edits or
-    // starting multiple large CPU renders on the same connection at once.
+    // Never block the protocol event loop with a bake. Calls wait for each other in the order
+    // they came in: that avoids racing edits and several large CPU renders at once.
     async fn run(
         &self,
+        context: RequestContext<RoleServer>,
         task: impl FnOnce(&mut Session, PathBuf) -> Reply + Send + 'static,
     ) -> CallToolResult {
-        let server = self.clone();
-        let result = tokio::task::spawn_blocking(move || {
-            let mut session = server
-                .state
-                .try_lock()
-                .map_err(|_| "Session busy; retry after the current call")?;
-            task(&mut session, server.root)
-        })
-        .await;
+        let mut session = self.state.clone().lock_owned().await;
+        // The client may have given up on it while it waited.
+        if context.ct.is_cancelled() {
+            return CallToolResult::error(vec![ContentBlock::text("Cancelled")]);
+        }
+        let root = self.root.clone();
+        let result = tokio::task::spawn_blocking(move || task(&mut session, root)).await;
         match result {
             Ok(Ok(items)) => CallToolResult::success(items),
             Ok(Err(message)) => CallToolResult::error(vec![ContentBlock::text(message)]),
@@ -253,8 +250,12 @@ impl Textura {
     #[tool(
         description = "Render a complete tileable PBR material, square or not, and return an inline contact sheet. Optional out writes the PNG maps (AO, emission and opacity only when used), source and preview. Example: seed = 7 h = fbm(5, 6) pbr(albedo=mix(\"#774422\", \"#ffcc88\", h), height=h). Use inspect for syntax and recipes: layered materials, scattered leaves or stones, your own PNG images."
     )]
-    async fn eval(&self, Parameters(req): Parameters<Eval>) -> CallToolResult {
-        self.run(move |session, root| {
+    async fn eval(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(req): Parameters<Eval>,
+    ) -> CallToolResult {
+        self.run(context, move |session, root| {
             let changes = overrides(req.seed, req.set);
             let code = lang::variant(&req.code, &changes, &Folder::new(&root))?;
             let result = render(
@@ -272,8 +273,8 @@ impl Textura {
         .await
     }
     #[tool(description = "Get the active material source and Textura language reference.")]
-    async fn inspect(&self) -> CallToolResult {
-        self.run(|session, _| {
+    async fn inspect(&self, context: RequestContext<RoleServer>) -> CallToolResult {
+        self.run(context, |session, _| {
             Ok(vec![ContentBlock::text(format!(
                 "Active source:\n{}\n\n{}",
                 session.current().unwrap_or("(none)"),
@@ -285,8 +286,12 @@ impl Textura {
     #[tool(
         description = "Bake the active material at final resolution into a new output folder. With seed or set, bake a variant of it. Returns the preview and output location."
     )]
-    async fn export(&self, Parameters(req): Parameters<Export>) -> CallToolResult {
-        self.run(move |session, root| {
+    async fn export(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(req): Parameters<Export>,
+    ) -> CallToolResult {
+        self.run(context, move |session, root| {
             let changes = overrides(req.seed, req.set);
             let code = lang::variant(session.current()?, &changes, &Folder::new(&root))?;
             render(
@@ -304,8 +309,13 @@ impl Textura {
     #[tool(
         description = "Manage in-memory source history: undo, checkpoint, rollback or reset. Does not change exported files."
     )]
-    async fn tx(&self, Parameters(req): Parameters<Transaction>) -> CallToolResult {
-        self.run(move |session, _| session.tx(req.action)).await
+    async fn tx(
+        &self,
+        context: RequestContext<RoleServer>,
+        Parameters(req): Parameters<Transaction>,
+    ) -> CallToolResult {
+        self.run(context, move |session, _| session.tx(req.action))
+            .await
     }
 }
 /// The mark clients may show for this server: a 256x256 PNG embedded as a `data:` URI,
@@ -329,7 +339,7 @@ impl ServerHandler for Textura {
                     .with_title("Textura")
                     .with_icons(server_icons()),
             )
-            .with_instructions("Send a complete Textura script to eval. Omit out for an in-memory preview. Inspect returns the syntax, recipes for convincing materials and the current source. Submit one request at a time.")
+            .with_instructions("Send a complete Textura script to eval. Omit out for an in-memory preview. Inspect returns the syntax, recipes for convincing materials and the current source. Calls run one after another, in the order they arrive.")
     }
 }
 

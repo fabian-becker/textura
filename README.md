@@ -161,8 +161,9 @@ Omit `out` for a memory-only preview.
 
 Images and included files are read from the output root and nowhere else.
 
-Each stdio process has its own in-memory history and one checkpoint. Calls must be
-sequential: a concurrent render can return a busy error. Restarting clears state.
+Each stdio process has its own in-memory history and one checkpoint. Calls run one after
+another in the order they arrive. A call that is cancelled while it waits is skipped; a
+render that has started runs to its end. Restarting clears state.
 `out` must be a new single folder name (1–80 ASCII letters, digits, `_` or `-`).
 
 <details>

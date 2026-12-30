@@ -91,24 +91,30 @@ impl Client {
     }
 
     pub fn exchange(&mut self, method: &str, params: Value) -> Value {
+        self.send(method, params);
+        if method.starts_with("notifications/") {
+            return Value::Null;
+        }
+        let reply = self.receive();
+        assert_eq!(reply["id"], self.id, "{method}");
+        reply
+    }
+    /// Does not wait for the reply. Returns the ID that it will have.
+    pub fn send(&mut self, method: &str, params: Value) -> u64 {
         let mut msg = json!({"jsonrpc":"2.0","method":method,"params":params});
-        let notify = method.starts_with("notifications/");
-        if !notify {
+        if !method.starts_with("notifications/") {
             self.id += 1;
             msg["id"] = json!(self.id);
         }
         writeln!(self.stdin, "{msg}").unwrap();
         self.stdin.flush().unwrap();
-        if notify {
-            return Value::Null;
-        }
-        let line = self
-            .receiver
-            .recv_timeout(Duration::from_secs(15))
-            .unwrap_or_else(|e| panic!("no MCP response to {method}: {e}"));
-        let reply: Value = serde_json::from_str(&line).unwrap();
-        assert_eq!(reply["id"], self.id);
-        reply
+        self.id
+    }
+    /// The next reply, to whatever request.
+    pub fn receive(&mut self) -> Value {
+        let line = self.receiver.recv_timeout(Duration::from_secs(15));
+        let line = line.unwrap_or_else(|e| panic!("no MCP response: {e}"));
+        serde_json::from_str(&line).unwrap()
     }
 
     pub fn request(&mut self, method: &str, params: Value) -> Value {
