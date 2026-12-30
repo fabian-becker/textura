@@ -71,6 +71,8 @@ pub enum Target {
     Maps,
     Orm,
     Godot,
+    Unreal,
+    Unity,
 }
 
 impl std::str::FromStr for Target {
@@ -80,7 +82,9 @@ impl std::str::FromStr for Target {
             "maps" => Ok(Self::Maps),
             "orm" => Ok(Self::Orm),
             "godot" => Ok(Self::Godot),
-            _ => Err("expected --target maps, orm or godot".into()),
+            "unreal" => Ok(Self::Unreal),
+            "unity" => Ok(Self::Unity),
+            _ => Err("expected --target maps, orm, godot, unreal or unity".into()),
         }
     }
 }
@@ -103,6 +107,10 @@ impl Options {
         }
         if !writing && (self.target != Target::Maps || self.mesh.is_some()) {
             return Err("target or mesh export requires out".into());
+        }
+        // The GLB embeds the written normal map, and glTF only knows OpenGL normals.
+        if self.target == Target::Unreal && self.mesh.is_some() {
+            return Err("mesh does not work with target unreal: a GLB needs OpenGL normals".into());
         }
         let mesh = self
             .mesh
@@ -720,7 +728,16 @@ pub fn save(
         write("albedo.png", Rgb, Eight, &data)?;
     }
     data.clear();
-    data.extend((0..m.pixels.len()).flat_map(|i| normal_rgb(m.normal(i))));
+    // Unreal reads DirectX normals, whose green points down.
+    let up = if bundle.target == Target::Unreal {
+        -1.0
+    } else {
+        1.0
+    };
+    data.extend((0..m.pixels.len()).flat_map(|i| {
+        let [x, y, z] = m.normal(i);
+        normal_rgb([x, y * up, z])
+    }));
     write("normal.png", Rgb, Eight, &data)?;
     data.clear();
     data.extend(m.pixels.iter().flat_map(|p| p.height.to_be_bytes()));
@@ -749,7 +766,19 @@ pub fn save(
         write("opacity.png", Grayscale, Eight, &data)?;
         extra.push("opacity.png".into());
     }
-    if bundle.target != Target::Maps || bundle.mesh.is_some() {
+    if bundle.target == Target::Unity {
+        // Mask map of HDRP. A white detail mask lets a detail map act everywhere, as
+        // without a mask map.
+        data.clear();
+        data.extend(
+            m.pixels
+                .iter()
+                .flat_map(|p| [p.metallic, p.ao, 255, 255 - p.roughness]),
+        );
+        write("mask.png", Rgba, Eight, &data)?;
+        extra.push("mask.png".into());
+    }
+    if !matches!(bundle.target, Target::Maps | Target::Unity) || bundle.mesh.is_some() {
         data.clear();
         data.extend(
             m.pixels

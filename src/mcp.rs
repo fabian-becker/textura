@@ -38,7 +38,8 @@ struct Eval {
     height: Option<usize>,
     /// Optional new folder name under the configured output root. Omit for a memory-only preview.
     out: Option<String>,
-    /// maps (default), orm (packed PNG), or godot (packed PNG and .tres).
+    /// maps (default), orm (packed PNG), godot (packed PNG and .tres), unreal (packed PNG,
+    /// DirectX normals; not with mesh), or unity (mask map).
     target: Option<Target>,
     /// Optional input GLB filename directly under the output root. Must have TEXCOORD_0.
     mesh: Option<String>,
@@ -54,7 +55,8 @@ struct Export {
     size: Option<usize>,
     /// Optional height in pixels for a map that is not square; size is then its width.
     height: Option<usize>,
-    /// maps (default), orm (packed PNG), or godot (packed PNG and .tres).
+    /// maps (default), orm (packed PNG), godot (packed PNG and .tres), unreal (packed PNG,
+    /// DirectX normals; not with mesh), or unity (mask map).
     target: Option<Target>,
     /// Optional input GLB filename directly under the output root. Must have TEXCOORD_0.
     mesh: Option<String>,

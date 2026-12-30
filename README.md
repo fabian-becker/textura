@@ -388,7 +388,7 @@ filter as a picture. The [language reference](docs/language.md) lists every
 expression, channel default, operator rule and script limit. The MCP `inspect` tool
 returns the same reference together with the active source.
 
-## Godot, ORM and Sculta
+## Game engines and Sculta
 
 Bake a **UV-mapped Sculta model and a Godot 4 material in one call** from the
 repository root (the example uses a small real Sculta export):
@@ -405,14 +405,25 @@ transparency (blended or cut out) carry over into `material.tres` and `textured.
 | `--target maps` (default) | None. |
 | `--target orm` | `orm.png`: linear RGB8, red = ambient visibility (255 if omitted), green = roughness, blue = metallic. |
 | `--target godot` | `orm.png` and `material.tres`, a Godot 4 `ORMMaterial3D`. |
-| `--mesh path.glb` | `orm.png` and `textured.glb` with embedded albedo, OpenGL normal and ORM textures, regardless of target. |
+| `--target unreal` | `orm.png`; `normal.png` is in the DirectX convention (-Y, green flipped). |
+| `--target unity` | `mask.png`: linear RGBA8, red = metallic, green = ambient visibility (255 if omitted), blue = detail mask (always 255), alpha = smoothness (1 - roughness). |
+| `--mesh path.glb` | `orm.png` and `textured.glb` with embedded albedo, OpenGL normal and ORM textures. Works with every target but `unreal`, because glTF needs OpenGL normals. |
 | `--slot name` | Only replace primitives using this exact **material name**, not the mesh or node name. Requires `--mesh`. |
 
 For Godot, copy `material.tres`, `albedo.png`, `normal.png`, `orm.png` and, if present,
 `emission.png` together anywhere inside the project, then assign the resource to a mesh. Alternatively, drop
 **only** `textured.glb` into the project. Height stays separate: neither output
 enables parallax or displacement. The preview shows the material, not the supplied
-geometry.
+geometry, and always OpenGL normals.
+
+For **Unreal**, turn sRGB off for `orm.png` and connect red to Ambient Occlusion, green to
+Roughness and blue to Metallic. Import `normal.png` as a normal map and leave Flip Green
+Channel off.
+
+For **Unity**, import `normal.png` as a normal map and turn sRGB off for `mask.png` and the
+other data maps. In HDRP, `mask.png` is the Mask Map; its white detail mask lets a detail
+map act everywhere. In URP Lit, use `mask.png` as both the Metallic Map and the Occlusion
+Map, with Smoothness 1 and Metallic Alpha as its source.
 
 ### Sculta handoff
 
@@ -462,7 +473,7 @@ godot --headless --path target/godot-test --script res://check.gd
 | File | Encoding |
 |---|---|
 | albedo.png | RGB8, or RGBA8 with the opacity as alpha; use as sRGB color |
-| normal.png | RGB8 tangent-space, OpenGL +Y, wrapped central differences |
+| normal.png | RGB8 tangent-space, OpenGL +Y (DirectX -Y with `--target unreal`), wrapped central differences |
 | height.png | Grayscale 16-bit, white is high |
 | ao.png | Optional grayscale 8-bit ambient visibility |
 | emission.png | Optional RGB8; use as sRGB color |

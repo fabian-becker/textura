@@ -21,7 +21,7 @@ fn help() -> String {
         "Textura — procedural material compiler
   textura check <file.tex|->
   textura eval  <file.tex|-> --out <new-directory> [--size {} | --size 1024x512]
-                [--target maps|orm|godot] [--mesh model.glb [--slot material-name]]
+                [--target maps|orm|godot|unreal|unity] [--mesh model.glb [--slot material-name]]
   textura example
   textura --help | --version
 

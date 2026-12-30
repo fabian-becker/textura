@@ -73,6 +73,67 @@ fn targets_and_channel_order() {
 }
 
 #[test]
+fn unreal_flips_green_and_unity_packs_a_mask() {
+    let tmp = Scratch::new("engines");
+    fs::write(tmp.path().join("panel.glb"), PANEL).unwrap();
+    let bake = |src: &str, name: &str, args: &[&str]| {
+        let run = eval(tmp.path(), src, name, args);
+        let message = String::from_utf8_lossy(&run.stderr);
+        assert!(run.status.success(), "{message}");
+        tmp.path().join(name)
+    };
+    let foundry = include_str!("../examples/foundry.tex");
+    let maps = bake(foundry, "maps", &[]);
+    let unreal = bake(foundry, "unreal", &["--target", "unreal"]);
+    let unity = bake(foundry, "unity", &["--target", "unity"]);
+    let read = |dir: &Path, name: &str| fs::read(dir.join(name)).unwrap();
+
+    let (gl, dx) = (png(&maps, "normal.png"), png(&unreal, "normal.png"));
+    assert!(gl.iter().skip(1).step_by(3).any(|&g| g.abs_diff(128) > 9));
+    for (gl, dx) in gl.as_chunks::<3>().0.iter().zip(dx.as_chunks::<3>().0) {
+        assert_eq!([dx[0], dx[2]], [gl[0], gl[2]]);
+        // Exactly level is between 127 and 128, and rounds up in both.
+        let level = (gl[1], dx[1]) == (128, 128);
+        assert!(level || dx[1] == 255 - gl[1], "{gl:?} {dx:?}");
+    }
+    let orm = bake(foundry, "orm", &["--target", "orm"]);
+    assert_eq!(read(&unreal, "orm.png"), read(&orm, "orm.png"));
+    assert!(!unreal.join("mask.png").exists() && !unreal.join("material.tres").exists());
+
+    let channels = ["metallic.png", "ao.png", "roughness.png"].map(|name| png(&unity, name));
+    let mask = png(&unity, "mask.png");
+    assert_eq!(mask.len(), 32 * 32 * 4);
+    for (i, texel) in mask.as_chunks::<4>().0.iter().enumerate() {
+        let [metallic, ao, roughness] = [0, 1, 2].map(|c| channels[c][i]);
+        assert_eq!(texel, &[metallic, ao, 255, 255 - roughness]);
+    }
+    assert!(!unity.join("orm.png").exists() && !unity.join("material.tres").exists());
+    assert_eq!(read(&unity, "normal.png"), read(&maps, "normal.png"));
+    // The convention of an engine never reaches the preview.
+    for dir in [&unreal, &unity] {
+        assert_eq!(read(dir, "preview.png"), read(&maps, "preview.png"));
+    }
+
+    // Without ao and relief.
+    let plain = "pbr(albedo=0.5, roughness=0.25, metallic=0.8)";
+    let dir = bake(plain, "flat", &["--target", "unreal"]);
+    assert_eq!(png(&dir, "normal.png"), [128, 128, 255].repeat(32 * 32));
+    let args = ["--target", "unity", "--mesh", "panel.glb"];
+    let dir = bake(plain, "open", &args);
+    assert_eq!(png(&dir, "mask.png"), [204, 255, 255, 191].repeat(32 * 32));
+
+    // A GLB beside the mask map has OpenGL normals and its own packed map.
+    let dir = bake(foundry, "model", &args);
+    let bytes = read(&dir, "textured.glb");
+    let (doc, data) = glb(&bytes);
+    let material = doc["materials"].as_array().unwrap().last().unwrap();
+    let normal = embedded(&doc, data, &material["normalTexture"]);
+    assert_eq!(normal, read(&maps, "normal.png"));
+    let packed = embedded(&doc, data, &material["occlusionTexture"]);
+    assert_eq!(packed, read(&orm, "orm.png"));
+}
+
+#[test]
 fn texture_sculta_and_preserve_unselected_geometry() {
     let tmp = Scratch::new("sculta");
     // Add a second material slot to the real Sculta fixture, sharing geometry.
@@ -250,7 +311,11 @@ fn reject_invalid_handoffs_before_writing() {
             vec!["--mesh", "panel.glb", "--slot", "other"],
             "no GLB primitives",
         ),
-        (vec!["--target", "unknown"], "expected --target"),
+        (vec!["--target", "unknown"], "godot, unreal or unity"),
+        (
+            vec!["--target", "unreal", "--mesh", "panel.glb"],
+            "needs OpenGL",
+        ),
     ] {
         let run = eval(tmp.path(), "pbr(albedo=1)", "result", &args);
         assert!(!run.status.success());

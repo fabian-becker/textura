@@ -194,13 +194,18 @@ proportions of the map.
   joined in the middle), then every map with a caption. Constant channels
   print their value. AO darkens only the soft light, as in engines. Emission glows, and
   transparent areas show a checker behind the lit panels.
-- Maps: albedo.png RGB8 sRGB; normal.png RGB8 tangent-space OpenGL +Y; height.png
+- Maps: albedo.png RGB8 sRGB; normal.png RGB8 tangent-space OpenGL +Y
+(DirectX -Y with target "unreal"); height.png
 grayscale 16-bit, white high; roughness.png, metallic.png and optional ao.png and
 opacity.png grayscale 8-bit; optional emission.png RGB8 sRGB; preview.png; material.tex,
 the input source, and inputs/ with the images it uses. All but albedo and emission are
 non-color data.
 - MCP eval/export: give out a new folder name. target "orm" adds orm.png
-  (R=AO, G=roughness, B=metallic); "godot" also adds material.tres. Emission, alpha and
+  (R=AO, G=roughness, B=metallic); "godot" also adds material.tres; "unreal" adds orm.png and
+  writes normal.png as DirectX -Y; "unity" adds mask.png (R=metallic, G=AO, B=detail mask,
+  always white, A=smoothness), the mask map of HDRP and the metallic and occlusion map of
+  URP. The preview always shows OpenGL normals. Emission, alpha and
   cutout are set up in material.tres and textured.glb. To produce
   textured.glb, set mesh to a UV-mapped Sculta GLB filename under the MCP root.
-  Set slot to an exact material name or omit it to replace all materials.
+  Set slot to an exact material name or omit it to replace all materials. mesh does not
+  work with target "unreal", because glTF needs OpenGL normals.

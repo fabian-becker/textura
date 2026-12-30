@@ -132,6 +132,46 @@ fn stdio_session_and_cli_agree() {
 }
 
 #[test]
+fn engine_targets_work_over_mcp() {
+    let tmp = Scratch::new("mcp-engines");
+    let mut client = Client::start(tmp.path());
+    client.initialize();
+    fs::write(
+        tmp.path().join("panel.glb"),
+        include_bytes!("fixtures/panel.glb"),
+    )
+    .unwrap();
+    let src = "pbr(albedo=0.5)";
+    let mut call = |name: &str, args: Value, err: bool, part: &str| {
+        let content = client.call(name, args, err);
+        let text = content[0]["text"].as_str().unwrap();
+        assert!(text.contains(part), "{text}");
+    };
+    call(
+        "eval",
+        json!({"code":src,"size":32,"out":"unity","target":"unity"}),
+        false,
+        "source, mask.png: ",
+    );
+    call(
+        "export",
+        json!({"size":32,"out":"unreal","target":"unreal"}),
+        false,
+        "source, orm.png: ",
+    );
+    call(
+        "export",
+        json!({"size":32,"out":"bad","target":"unreal","mesh":"panel.glb"}),
+        true,
+        "needs OpenGL",
+    );
+    assert!(tmp.path().join("unity/mask.png").exists());
+    assert!(tmp.path().join("unreal/orm.png").exists());
+    assert!(!tmp.path().join("bad").exists());
+    client.close();
+}
+
+#[test]
 fn a_preview_warns_of_sizes_that_do_not_work() {
     let tmp = Scratch::new("mcp-limit");
     let mut client = Client::start(tmp.path());
