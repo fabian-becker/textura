@@ -112,8 +112,9 @@ textura eval brick-v1/material.tex --size 2048 --out brick-final
 - `--seed` and `--set` render [variants](#variants) without editing the source.
 - `--size 1024x512` renders a map that is [not square](#maps-that-are-not-square).
 - The parent directory must exist. Textura refuses to reuse an output directory.
-- Read outputs only after exit code 0. A failed bake or write may leave an
-  incomplete directory.
+- The output directory appears once it is complete. A failed bake or write leaves none, so
+  the same name can be used again. Only a killed process can leave a `.textura-*` directory
+  beside it.
 - A program with many filters can take too much memory at 4096 but not on a small preview.
   `eval` then prints a warning that names the largest size that works, also over MCP.
 - `textura example` prints a working script.
