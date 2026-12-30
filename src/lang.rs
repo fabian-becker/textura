@@ -5,7 +5,7 @@ mod surface;
 mod variant;
 
 use crate::{
-    graph::{Alpha, Id, Op, Part, Program, Scatter},
+    graph::{Alpha, Id, Op, Program, Scatter},
     image::Image,
     source::{Asset, Files, Place, Source, tokens},
 };
@@ -476,36 +476,13 @@ impl<'a> Parser<'a> {
                 };
             }
         };
-        let units = matches!(
-            self.nodes[field],
-            Op::Bricks(..)
-                | Op::Grid(..)
-                | Op::Hexagons(..)
-                | Op::Herringbone(..)
-                | Op::Cells(..)
-                | Op::Scatter(_)
-        );
-        let rows = matches!(
-            self.nodes[field],
-            Op::Bricks(..) | Op::Grid(..) | Op::Hexagons(..) | Op::Scatter(_)
-        );
-        let part = match (self.nodes[field], name) {
-            (_, "id") if units => Part::Id,
-            (_, "x") if units => Part::X,
-            (_, "y") if units => Part::Y,
-            (_, "col") if rows => Part::Column,
-            (_, "row") if rows => Part::Row,
-            (Op::Image(_), "gray") => Part::Id,
-            (Op::Cells(..), "distance") | (Op::Scatter(_), "mask") | (Op::Image(_), "alpha") => {
-                Part::Extra
-            }
-            _ => {
-                return Err(format!(
-                    "no '.{name}' here: bricks, grid, hexagons, herringbone, voronoi and scatter \
-                     have .id, .x and .y; all but herringbone and voronoi have .col and .row; \
-                     voronoi also has .distance, scatter .mask; an image has .gray and .alpha"
-                ));
-            }
+        let mut parts = self.nodes[field].traits().parts.iter();
+        let Some(&(_, part)) = parts.find(|part| part.0 == name) else {
+            return Err(format!(
+                "no '.{name}' here: bricks, grid, hexagons, herringbone, voronoi and scatter \
+                 have .id, .x and .y; all but herringbone and voronoi have .col and .row; \
+                 voronoi also has .distance, scatter .mask; an image has .gray and .alpha"
+            ));
         };
         self.push(Op::Unit(field, part))
     }

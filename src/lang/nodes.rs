@@ -1,6 +1,6 @@
 //! Adding nodes to the graph, and what the parser knows about them: colors, constants, limits.
 use super::{Parser, Result};
-use crate::graph::{Id, Op, arithmetic};
+use crate::graph::{Hue, Id, Op, arithmetic};
 
 const MAX_OPS: usize = 1024;
 /// Limit for the cover of all scatter nodes together: a pixel looks at every piece over it, once
@@ -26,16 +26,14 @@ impl Parser<'_> {
                 ));
             }
         }
-        let color = match op {
-            Op::Color(_) | Op::Image(_) => true,
-            Op::Binary(_, a, b)
-            | Op::Mix(a, b, _)
-            | Op::Ramp(a, b, ..)
-            | Op::Min(a, b)
-            | Op::Max(a, b)
-            | Op::Zip(_, a, b) => self.colors[a] || self.colors[b],
-            Op::Clamp(a) | Op::Abs(a) | Op::Map(_, a) => self.colors[a],
-            _ => false,
+        let color = match op.traits().hue {
+            Hue::Scalar => false,
+            Hue::Color => true,
+            Hue::Inputs => {
+                let (mut any, mut inputs) = (false, op);
+                inputs.each_input(|a| any |= self.colors[*a]);
+                any
+            }
         };
         self.nodes.push(op);
         self.uvs.push(uv);
@@ -57,6 +55,7 @@ impl Parser<'_> {
             Op::Map(f, a) => one(a).map(f),
             Op::Abs(a) => one(a).map(f32::abs),
             Op::Clamp(a) => one(a).map(|a| a.clamp(0.0, 1.0)),
+            // Leaving one out only means that a program cannot use it for a setting.
             _ => None,
         }
     }
@@ -79,7 +78,7 @@ impl Parser<'_> {
             if let Op::Filter(..) | Op::Transform(..) = op {
                 return Err("filter results cannot be moved; warp or rotate their input".into());
             }
-            let mut changed = op.reads_uv();
+            let mut changed = op.traits().reads_uv;
             let at = changed.then(|| self.uvs[i].map_or(uv, |at| moved[at]));
             op.each_input(|a| {
                 changed |= moved[*a] != *a;

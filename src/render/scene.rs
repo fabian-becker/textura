@@ -226,8 +226,26 @@ fn fit(op: &Op, tile: Tile, program: &Program) -> Option<Mesh> {
             });
         }
         Op::Shape(..) | Op::Image(_) | Op::Wave(..) => (1, 1, 1),
-        // Not a pattern.
-        _ => return Some(PLAIN),
+        // Not patterns. Scene::on places what `rotate` and `at` lead to.
+        Op::Number(_)
+        | Op::Color(_)
+        | Op::Binary(..)
+        | Op::Map(..)
+        | Op::Zip(..)
+        | Op::Mix(..)
+        | Op::Smooth(..)
+        | Op::Clamp(_)
+        | Op::Abs(_)
+        | Op::Min(..)
+        | Op::Max(..)
+        | Op::Threshold(..)
+        | Op::Ramp(..)
+        | Op::Unit(..)
+        | Op::Filter(..)
+        | Op::Transform(..)
+        | Op::Warp(..)
+        | Op::Rotate(..)
+        | Op::At(..) => return Some(PLAIN),
     };
     let size = match op {
         // In the same steps as ever, for the same rounding.

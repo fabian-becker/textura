@@ -1,7 +1,7 @@
 //! Variants of a program: its text with another seed or other constants, given from outside.
 use super::{Parser, Result, Value, rgb};
 use crate::{
-    graph::{Id, Op},
+    graph::Id,
     source::{Files, Place, Source, number, tokens},
 };
 use std::ops::Range;
@@ -144,20 +144,7 @@ impl Parser<'_> {
             if used[i] {
                 op.each_input(|a| used[*a] = true);
             }
-            let math = matches!(
-                op,
-                Op::Number(_)
-                    | Op::Color(_)
-                    | Op::Binary(..)
-                    | Op::Mix(..)
-                    | Op::Clamp(_)
-                    | Op::Abs(_)
-                    | Op::Min(..)
-                    | Op::Max(..)
-                    | Op::Map(..)
-                    | Op::Zip(..)
-            );
-            math || !used[i]
+            op.traits().math || !used[i]
         })
     }
 }

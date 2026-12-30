@@ -110,28 +110,96 @@ impl Op {
             }
         }
     }
-    /// True for nodes that read the UV position themselves, not just through inputs.
-    pub fn reads_uv(&self) -> bool {
-        matches!(
-            self,
+    /// What the language and the renderer have to know about an operation. There is no fallback:
+    /// the compiler asks for the traits of every new one.
+    pub fn traits(&self) -> Traits {
+        const PLAIN: Traits = Traits {
+            reads_uv: false,
+            hue: Hue::Scalar,
+            math: false,
+            parts: &[],
+        };
+        const MATH: Traits = Traits {
+            hue: Hue::Inputs,
+            math: true,
+            ..PLAIN
+        };
+        const PATTERN: Traits = Traits {
+            reads_uv: true,
+            ..PLAIN
+        };
+        const ID: (&str, Part) = ("id", Part::Id);
+        const X: (&str, Part) = ("x", Part::X);
+        const Y: (&str, Part) = ("y", Part::Y);
+        const COLUMN: (&str, Part) = ("col", Part::Column);
+        const ROW: (&str, Part) = ("row", Part::Row);
+        let units = |parts| Traits { parts, ..PATTERN };
+        match self {
+            Op::Number(_) => Traits {
+                math: true,
+                ..PLAIN
+            },
+            Op::Color(_) => Traits {
+                hue: Hue::Color,
+                math: true,
+                ..PLAIN
+            },
+            Op::Binary(..)
+            | Op::Mix(..)
+            | Op::Clamp(_)
+            | Op::Abs(_)
+            | Op::Min(..)
+            | Op::Max(..)
+            | Op::Map(..)
+            | Op::Zip(..) => MATH,
+            Op::Ramp(..) => Traits {
+                hue: Hue::Inputs,
+                ..PLAIN
+            },
+            // `at` takes its position from its inputs, and filters read whole fields.
+            Op::Smooth(..)
+            | Op::Threshold(..)
+            | Op::Unit(..)
+            | Op::Filter(..)
+            | Op::Transform(..)
+            | Op::At(..) => PLAIN,
             Op::Fbm(..)
-                | Op::Directional(..)
-                | Op::Scratches(..)
-                | Op::Bricks(..)
-                | Op::Grid(..)
-                | Op::Hexagons(..)
-                | Op::Herringbone(..)
-                | Op::Wave(..)
-                | Op::Checker(..)
-                | Op::Dots(..)
-                | Op::Shape(..)
-                | Op::Scatter(_)
-                | Op::Image(_)
-                | Op::Cells(..)
-                | Op::Warp(..)
-                | Op::Rotate(..)
-        )
+            | Op::Directional(..)
+            | Op::Scratches(..)
+            | Op::Wave(..)
+            | Op::Checker(..)
+            | Op::Dots(..)
+            | Op::Shape(..)
+            | Op::Warp(..)
+            | Op::Rotate(..) => PATTERN,
+            Op::Bricks(..) | Op::Grid(..) | Op::Hexagons(..) => units(&[ID, X, Y, COLUMN, ROW]),
+            Op::Herringbone(..) => units(&[ID, X, Y]),
+            Op::Cells(..) => units(&[ID, X, Y, ("distance", Part::Extra)]),
+            Op::Scatter(_) => units(&[ID, X, Y, COLUMN, ROW, ("mask", Part::Extra)]),
+            Op::Image(_) => Traits {
+                hue: Hue::Color,
+                parts: &[("gray", Part::Id), ("alpha", Part::Extra)],
+                ..PATTERN
+            },
+        }
     }
+}
+
+pub struct Traits {
+    /// Reads the UV position itself, not just through inputs.
+    pub reads_uv: bool,
+    pub hue: Hue,
+    /// With constants as inputs, a program can use it to define a constant.
+    pub math: bool,
+    /// What a program can ask of a unit, by the name after the dot.
+    pub parts: &'static [(&'static str, Part)],
+}
+/// Whether the result is a color.
+pub enum Hue {
+    Scalar,
+    Color,
+    /// If any of the inputs is one.
+    Inputs,
 }
 
 #[derive(Clone, Copy)]

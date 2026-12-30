@@ -117,7 +117,33 @@ impl Scene<'_> {
                     let scatter = &self.program.scatters[k];
                     0.1 + 0.02 * scatter.layers as f64 + 0.2 * scatter.cover() as f64
                 }
-                _ => 0.1 * find,
+                Op::Binary(..)
+                | Op::Map(..)
+                | Op::Zip(..)
+                | Op::Mix(..)
+                | Op::Smooth(..)
+                | Op::Clamp(_)
+                | Op::Abs(_)
+                | Op::Min(..)
+                | Op::Max(..)
+                | Op::Threshold(..)
+                | Op::Ramp(..)
+                | Op::Unit(..)
+                | Op::Transform(..)
+                | Op::Directional(..)
+                | Op::Scratches(..)
+                | Op::Bricks(..)
+                | Op::Grid(..)
+                | Op::Hexagons(..)
+                | Op::Herringbone(..)
+                | Op::Wave(..)
+                | Op::Checker(..)
+                | Op::Dots(..)
+                | Op::Shape(..)
+                | Op::Image(_)
+                | Op::Warp(..)
+                | Op::Rotate(..)
+                | Op::At(..) => 0.1 * find,
             }
         };
         0.1 + steps.iter().map(effort).sum::<f64>()
