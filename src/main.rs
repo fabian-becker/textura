@@ -1,3 +1,4 @@
+mod evaluate;
 mod export;
 mod files;
 mod glb;
@@ -6,7 +7,9 @@ mod image;
 mod lang;
 #[cfg(feature = "mcp")]
 mod mcp;
+mod preview;
 mod render;
+mod size;
 mod source;
 
 use std::{
@@ -31,9 +34,9 @@ directories are never overwritten.
 --seed and --set render a variant: another seed, or another number or color such as #a04c34
 for a constant that the program defines.
 Included files and images are read from the folder of the program, or the current one with -.",
-        export::DEFAULT_SIZE,
-        export::MIN_SIZE,
-        export::MAX_SIZE
+        size::DEFAULT_SIZE,
+        size::MIN_SIZE,
+        size::MAX_SIZE
     )
 }
 
@@ -52,30 +55,6 @@ fn wants_help(command: &str, args: &[String]) -> bool {
     };
     let mut args = args.iter().enumerate();
     known && args.any(|(i, arg)| matches!(arg.as_str(), "-h" | "--help") && !is_value(i))
-}
-
-/// The preview image and the names of all optional files that were written.
-fn evaluate(
-    program: &graph::Program,
-    size: export::Size,
-    out: Option<&Path>,
-    options: export::Options,
-) -> Result<(Vec<u8>, Vec<String>), String> {
-    if let Some(dir) = out
-        && dir.try_exists().map_err(|e| e.to_string())?
-    {
-        return Err(format!("{} already exists", dir.display()));
-    }
-    let bundle = options.prepare(out.is_some())?;
-    let maps = render::bake(program, size.width, size.height)?;
-    let preview = export::preview(&maps).map_err(|e| e.to_string())?;
-    let mut extra = Vec::new();
-    if let Some(dir) = out {
-        fs::create_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        extra = export::save(&maps, &program.source, dir, &preview, bundle)
-            .map_err(|e| format!("{e}; incomplete output in {}", dir.display()))?;
-    }
-    Ok((preview, extra))
 }
 
 fn run() -> Result<(), String> {
@@ -115,7 +94,7 @@ fn run() -> Result<(), String> {
         _ => return Err(help()),
     }
     let file = args.next().ok_or_else(help)?;
-    let mut size = export::Size::new(export::DEFAULT_SIZE, None)?;
+    let mut size = size::Size::new(size::DEFAULT_SIZE, None)?;
     let mut out = None;
     let mut options = export::Options::default();
     let mut overrides = lang::Overrides::default();
@@ -179,7 +158,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let out = out.ok_or("eval requires --out <new-directory>")?;
-    evaluate(&program, size, Some(&out), options)?;
+    evaluate::evaluate(&program, size, Some(&out), options)?;
     println!(
         "OK: {size}, seed {}, preview: {}",
         program.seed,

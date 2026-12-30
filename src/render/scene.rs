@@ -1,8 +1,8 @@
 //! Fits a program to the shape of a map. All counts and lengths in a program refer to the
 //! shorter side; the other one shows more of the same, so that nothing is stretched.
 use crate::{
-    export::MAX_SIZE,
     graph::{Op, Program},
+    size::MAX_SIZE,
 };
 
 /// Width and height in units of the shorter side of a map.

@@ -1,6 +1,9 @@
 //! Pictures that a program reads: decoded, made seamless, and scaled down to where neighboring
-//! pixels of the result read neighboring texels.
-use std::{io::Cursor, sync::Arc};
+//! pixels of the result read neighboring texels. Also encodes the PNG files of a material.
+use std::{
+    io::{Cursor, Write},
+    sync::Arc,
+};
 
 /// Longest side, and most pixels of one image and of all images of a program.
 const MAX_SIDE: u32 = 8192;
@@ -13,6 +16,23 @@ pub struct Image {
     /// Red, green, blue and alpha, 0..65535. The colors are multiplied by alpha, so that hidden
     /// colors do not bleed into visible ones when texels are averaged.
     texels: Vec<[u16; 4]>,
+}
+
+pub fn encode_png(
+    output: impl Write,
+    w: usize,
+    h: usize,
+    color: png::ColorType,
+    depth: png::BitDepth,
+    data: &[u8],
+) -> Result<(), png::EncodingError> {
+    let mut enc = png::Encoder::new(output, w as u32, h as u32);
+    enc.set_color(color);
+    enc.set_depth(depth);
+    let mut writer = enc.write_header()?;
+    writer.write_image_data(data)?;
+    writer.finish()?;
+    Ok(())
 }
 
 fn smooth(t: f32) -> f32 {

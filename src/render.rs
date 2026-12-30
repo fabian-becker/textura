@@ -3,9 +3,9 @@ mod patterns;
 mod scatter;
 mod scene;
 
-use crate::export::MAX_SIZE;
 use crate::graph::{Alpha, Filter, Op, Program, Rgb, arithmetic};
 use crate::image::Image;
+use crate::size::MAX_SIZE;
 use filters::Field;
 use patterns::{
     Unit, bricks, cell, cells, fbm, grid, herringbone, hexagons, mix, noise, scratches, shape,
@@ -296,6 +296,10 @@ pub fn byte(x: f32) -> u8 {
 pub fn unit([x, y, z]: Rgb) -> Rgb {
     let len = (x * x + y * y + z * z).sqrt();
     [x / len, y / len, z / len]
+}
+/// How a normal map stores this normal.
+pub fn normal_rgb(n: Rgb) -> [u8; 3] {
+    n.map(|v| byte(v * 0.5 + 0.5))
 }
 #[derive(Default, Debug, Clone, Copy, PartialEq)]
 pub struct Pixel {

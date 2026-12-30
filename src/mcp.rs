@@ -1,9 +1,10 @@
 //! A session belongs to one stdio connection. Only successful evaluations enter history.
 use crate::{
-    evaluate,
-    export::{self, Options, Size, Target},
+    evaluate::evaluate,
+    export::{Options, Target},
     files::Folder,
     lang, render,
+    size::{DEFAULT_EXPORT_SIZE, DEFAULT_SIZE, Size},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::{
@@ -259,7 +260,7 @@ impl Textura {
             let result = render(
                 root,
                 &code,
-                Size::new(req.size.unwrap_or(export::DEFAULT_SIZE), req.height)?,
+                Size::new(req.size.unwrap_or(DEFAULT_SIZE), req.height)?,
                 req.out,
                 req.target,
                 req.mesh,
@@ -291,7 +292,7 @@ impl Textura {
             render(
                 root,
                 &code,
-                Size::new(req.size.unwrap_or(export::DEFAULT_EXPORT_SIZE), req.height)?,
+                Size::new(req.size.unwrap_or(DEFAULT_EXPORT_SIZE), req.height)?,
                 Some(req.out),
                 req.target,
                 req.mesh,
