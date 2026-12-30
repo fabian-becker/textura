@@ -13,7 +13,7 @@ pub type Id = usize;
 
 /// Counts are for a square tile, columns first unless stated otherwise. The renderer fits them
 /// to the shape of the map.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Op {
     Number(f32),
     Color(Rgb),
@@ -202,7 +202,7 @@ pub enum Hue {
     Inputs,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Filter {
     Erode(f32),
     Curvature(f32),
@@ -211,7 +211,7 @@ pub enum Filter {
 }
 
 /// Filters that are computed for the whole field at once.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Transform {
     Blur(f32),
     /// To the nearest point where the field is at least 0.5.
@@ -219,7 +219,7 @@ pub enum Transform {
 }
 
 /// Index into the numbers that patterns keep about a unit, and images about a point.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Part {
     /// Random value of the unit. Image: brightness.
     Id,
@@ -231,7 +231,7 @@ pub enum Part {
     Row,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub enum Shape {
     Disc(f32),
     Box(f32, f32),
@@ -241,7 +241,7 @@ pub enum Shape {
 
 /// Copies of a stamp on jittered cells, `n` columns of them per layer. Neither field is an ordinary
 /// input: the stamp is drawn in its own square and the chance is read at the center of each piece.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Scatter {
     pub stamp: Id,
     pub n: i32,

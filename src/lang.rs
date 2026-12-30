@@ -51,6 +51,10 @@ struct Parser<'a> {
     calls: Vec<Call<'a>>,
     replayed: usize,
     nodes: Vec<Op>,
+    /// Each node by its operation and coordinates, so that no two are the same.
+    known: HashMap<String, Id>,
+    /// Results of `resample` by the node and the coordinates it was moved to.
+    moved: HashMap<(Id, Id), Id>,
     uvs: Vec<Option<Id>>,
     places: Vec<Place>,
     colors: Vec<bool>,
@@ -109,6 +113,8 @@ impl<'a> Parser<'a> {
             calls: vec![],
             replayed: 0,
             nodes: vec![],
+            known: HashMap::new(),
+            moved: HashMap::new(),
             uvs: vec![],
             places: vec![],
             colors: vec![],

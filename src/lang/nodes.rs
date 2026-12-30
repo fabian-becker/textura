@@ -11,7 +11,13 @@ impl Parser<'_> {
     pub(super) fn push(&mut self, op: Op) -> Result<Id> {
         self.push_at(op, None)
     }
+    /// The node that does `op` at the coordinates of `uv`: a new one, unless there is one already.
     fn push_at(&mut self, op: Op, uv: Option<Id>) -> Result<Id> {
+        // The debug form has all that an operation consists of, and tells 0 from -0.
+        let key = format!("{op:?} {uv:?}");
+        if let Some(&node) = self.known.get(&key) {
+            return Ok(node);
+        }
         if self.nodes.len() >= MAX_OPS {
             return Err(format!("limit of {MAX_OPS} operations exceeded"));
         }
@@ -40,7 +46,9 @@ impl Parser<'_> {
         self.places.push(self.place());
         self.colors.push(color);
         self.constants.push(self.compute(op));
-        Ok(self.nodes.len() - 1)
+        let node = self.nodes.len() - 1;
+        self.known.insert(key, node);
+        Ok(node)
     }
     /// The value of `op` if it is math on constants. It may be infinite or not a number.
     fn compute(&self, op: Op) -> Option<f32> {
@@ -62,6 +70,10 @@ impl Parser<'_> {
     /// `src` evaluated at the coordinates of node `uv`. Copies the nodes that depend on
     /// position and shares the rest, so MAX_OPS also bounds nested warps.
     pub(super) fn resample(&mut self, src: Id, uv: Id) -> Result<Id> {
+        // Once more would add no nodes, so nothing else bounds the time that it takes.
+        if let Some(&node) = self.moved.get(&(src, uv)) {
+            return Ok(node);
+        }
         let mut used = vec![false; src + 1];
         used[src] = true;
         for i in (0..=src).rev() {
@@ -88,6 +100,7 @@ impl Parser<'_> {
                 moved[i] = self.push_at(op, at)?;
             }
         }
+        self.moved.insert((src, uv), moved[src]);
         Ok(moved[src])
     }
     pub(super) fn scalar(&self, i: Id) -> Result<Id> {

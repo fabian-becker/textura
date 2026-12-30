@@ -202,6 +202,10 @@ impl Parser<'_> {
                 s.cover()
             ));
         }
+        let key = format!("{s:?}");
+        if let Some(k) = self.scatters.iter().position(|s| format!("{s:?}") == key) {
+            return self.push(Op::Scatter(k));
+        }
         if self.scatters.len() >= MAX_SCATTERS {
             return Err(format!("limit of {MAX_SCATTERS} scatter calls exceeded"));
         }

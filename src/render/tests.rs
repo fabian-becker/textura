@@ -1677,9 +1677,13 @@ fn herringbone_planks_have_the_stated_ratio() {
 }
 #[test]
 fn what_takes_too_long_is_refused_at_once() {
-    // A field of many slow nodes.
+    // A field of many slow nodes, no two of them the same.
     let slow = |count: usize| {
-        let filters = "+occlusion(g,r,r)".repeat(count);
+        let filters = (0..count).map(|i| {
+            let [r, depth] = [i / 15, i % 15].map(|k| (k + 1) as f32 / 100.0);
+            format!("+occlusion(g,{r},{depth})")
+        });
+        let filters = filters.collect::<String>();
         format!("g=noise(3) r=0.1\nslow=0{filters}\n")
     };
     let size = 2048;
@@ -1699,7 +1703,8 @@ fn what_takes_too_long_is_refused_at_once() {
     assert_eq!(rehearse(&most), Ok(()));
     // Not so if stamps with more pixels than the map repeat it, or the chances of many pieces, or
     // many images that it moves: how far is measured for each.
-    let moved = "+warp(i,slow,r)".repeat(100);
+    let moved = (1..=100).map(|k| format!("+warp(i,slow,{k})"));
+    let moved = moved.collect::<String>();
     let nested = (1..8).map(|k| format!("s{k}=scatter(s{},1,size=4)\n", k - 1));
     let nested = nested.collect::<String>();
     for greedy in [
@@ -1722,6 +1727,57 @@ fn what_takes_too_long_is_refused_at_once() {
     };
     let (upright, turned) = (effort("fbm(2,8)"), effort("rotate(fbm(2,8),1,1)"));
     assert!(turned > upright * 1.8, "{upright} {turned}");
+}
+#[test]
+fn equal_nodes_are_one() {
+    let nodes = |src: &str| compile(src).unwrap().nodes.len();
+    for (once, twice) in [
+        // Written again, also in a function and with coordinates.
+        (
+            "h=fbm(4,3) pbr(albedo=h*h)",
+            "pbr(albedo=fbm(4,3)*fbm(4,3))",
+        ),
+        (
+            "fn f(x) { return sqrt(noise(x)) } h=f(4) pbr(albedo=h*h)",
+            "fn f(x) { return sqrt(noise(x)) } pbr(albedo=f(4)*f(4))",
+        ),
+        (
+            "h=warp(voronoi(4),0.1,noise(3)) pbr(albedo=h*h)",
+            "pbr(albedo=warp(voronoi(4),0.1,noise(3))*warp(voronoi(4),0.1,noise(3)))",
+        ),
+        (
+            "s=scatter(disc(0.4,0.1),3,layers=2) pbr(albedo=s*s.id)",
+            "pbr(albedo=scatter(disc(0.4,0.1),3,layers=2)*scatter(disc(0.4,0.1),3,layers=2).id)",
+        ),
+    ] {
+        assert_eq!(nodes(once), nodes(twice), "{twice}");
+        let [a, b] = [once, twice].map(|src| bake(&compile(src).unwrap(), 32).unwrap().pixels);
+        assert!(a == b, "{twice}");
+    }
+    // What differs in anything stays apart: a seed, the coordinates or the sign of a zero.
+    let p = compile(
+        "pbr(albedo=scatter(disc(0.4,0.1),3)+scatter(disc(0.4,0.1),3,seed=1),
+         height=abs(noise(3)-warp(noise(3),0.1,0)),
+         roughness=0.5+atan2(0,0-1)/8, metallic=0.5+atan2(-0,0-1)/8)",
+    )
+    .unwrap();
+    assert_eq!(p.scatters.len(), 2);
+    let pixels = bake(&p, 32).unwrap().pixels;
+    assert!(pixels.iter().any(|p| p.height > 1000));
+    assert!(pixels[0].roughness > 200 && pixels[0].metallic < 50);
+}
+#[test]
+fn moving_a_field_again_takes_no_time() {
+    // The most calls that a program can have. Each would copy hundreds of nodes, but finds them.
+    let field = (1..150).map(|n| format!("+noise({n})")).collect::<String>();
+    let moves = (0..40).map(|i| format!("x{i}=warp(s,a,a) "));
+    let moves = moves.collect::<String>();
+    let calls = (0..400).map(|i| format!("y{i}=f(0) ")).collect::<String>();
+    let src =
+        format!("a=noise(3) s=0{field} fn f(x) {{ {moves} return x }} {calls} pbr(albedo=y0)");
+    let start = std::time::Instant::now();
+    assert!(compile(&src).unwrap().nodes.len() < 800);
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
 }
 #[test]
 fn scatters_inside_stamps_are_laid_out_once() {

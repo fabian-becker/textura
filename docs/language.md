@@ -67,6 +67,7 @@ pbr(floor, ao=occlusion(floor.height, 0.02, 0.08), strength=0.03)
 ## Reference
 
 Limits: source up to 64 KiB, 1024 graph nodes including constants and defaults.
+The same operation on the same inputs counts once, however often it is written.
 Sizes: 16..4096 pixels, square by default (256); use a few pixels per smallest feature.
 Noise calls with identical inputs share the same pattern. Values clamp to 0..1
 at export.
@@ -99,7 +100,7 @@ proportions of the map.
   fields, constants or surfaces, so a whole layer is reusable:
   fn aged(base, amount) { m = fbm(5,5) * amount  return layer(base, preset("rust"), m) }
   and later pbr(aged(stone, 0.8)). It sees the names above it, not itself, and its nodes count
-  again for each call.
+  again for each call with other arguments.
 - include "lib/aging.tex" inserts the definitions in another file, which has no seed or pbr.
   Paths start at the file they are in (over MCP: at the output root) and stay below it. The
   exported material.tex contains the included text, so it works alone.
