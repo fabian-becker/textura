@@ -75,7 +75,7 @@ fn publish<T>(dir: &Path, fill: impl FnOnce(&Path) -> Result<T, String>) -> Resu
 }
 /// Windows refuses to rename a folder while a virus scanner or indexer reads the new files in it.
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    const RETRIES: u32 = if cfg!(windows) { 6 } else { 0 };
+    const RETRIES: i32 = if cfg!(windows) { 6 } else { 0 };
     let mut retry = 0;
     loop {
         match fs::rename(from, to) {
