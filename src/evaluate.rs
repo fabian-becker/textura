@@ -14,7 +14,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-/// The preview image and the names of all optional files that were written.
+/// Draw `program` and write its files to the new folder `out`, if there is one. Returns the
+/// preview image, a PNG, and the names of all optional files that were written.
 pub fn evaluate(
     program: &Program,
     size: Size,
@@ -34,6 +35,12 @@ pub fn evaluate(
         export::save(&maps, &program.source, folder, &preview, bundle).map_err(|e| e.to_string())
     })?;
     Ok((preview, extra))
+}
+
+/// For a program that fits a map of this size: a warning if it is refused on larger ones, which
+/// names the largest that works.
+pub fn size_warning(program: &Program, size: Size) -> Option<String> {
+    render::limit(program, size.width, size.height)
 }
 
 fn vacant(dir: &Path) -> Result<(), String> {

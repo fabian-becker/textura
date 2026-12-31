@@ -6,6 +6,7 @@ use crate::{
 };
 use std::ops::Range;
 
+/// What to replace in a program.
 #[derive(Default)]
 pub struct Overrides {
     pub seed: Option<u32>,

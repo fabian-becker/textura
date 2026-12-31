@@ -18,6 +18,7 @@ pub trait Files {
     /// content, unless that name is `known`: a program may name a file any number of times.
     fn load(&self, from: &str, path: &str, known: &dyn Fn(&str) -> bool) -> Result<Loaded>;
 }
+/// The name of a file, and its content unless that is known.
 pub type Loaded = (String, Option<Vec<u8>>);
 /// No files at all.
 impl Files for () {

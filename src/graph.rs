@@ -290,33 +290,41 @@ pub enum Alpha {
     Cutout(f32),
 }
 
+/// A compiled program, ready to be drawn at any size.
 pub struct Program {
-    pub nodes: Vec<Op>,
+    pub(crate) nodes: Vec<Op>,
     /// Coordinate node each node samples at. None is the pixel's own UV.
-    pub uvs: Vec<Option<Id>>,
+    pub(crate) uvs: Vec<Option<Id>>,
     /// Origin of each node, for errors that only show up while rendering.
-    pub places: Vec<Place>,
+    pub(crate) places: Vec<Place>,
     /// The program with everything it includes.
-    pub source: Source,
-    pub scatters: Vec<Scatter>,
-    pub images: Vec<Arc<Image>>,
-    pub seed: u32,
-    pub albedo: Id,
-    pub height: Id,
-    pub roughness: Id,
-    pub metallic: Id,
-    pub strength: f32,
-    pub ao: Option<Id>,
+    pub(crate) source: Source,
+    pub(crate) scatters: Vec<Scatter>,
+    pub(crate) images: Vec<Arc<Image>>,
+    pub(crate) seed: u32,
+    pub(crate) albedo: Id,
+    pub(crate) height: Id,
+    pub(crate) roughness: Id,
+    pub(crate) metallic: Id,
+    pub(crate) strength: f32,
+    pub(crate) ao: Option<Id>,
     /// Color and the brightness engines multiply it by.
-    pub emission: Option<(Id, f32)>,
-    pub opacity: Option<(Id, Alpha)>,
+    pub(crate) emission: Option<(Id, f32)>,
+    pub(crate) opacity: Option<(Id, Alpha)>,
     /// Engine material color multiplied into the preview only, never into the maps.
-    pub preview_tint: Option<Rgb>,
+    pub(crate) preview_tint: Option<Rgb>,
 }
 
 impl Program {
+    pub fn seed(&self) -> u32 {
+        self.seed
+    }
+    /// How many operations it takes, a measure of its complexity.
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
     /// An error message that names the line of a node.
-    pub fn error(&self, node: Id, message: &str) -> String {
+    pub(crate) fn error(&self, node: Id, message: &str) -> String {
         format!("{}: {message}", self.source.describe(self.places[node]))
     }
 }

@@ -1,16 +1,5 @@
-mod evaluate;
-mod export;
-mod files;
-mod glb;
-mod graph;
-mod image;
-mod lang;
 #[cfg(feature = "mcp")]
 mod mcp;
-mod preview;
-mod render;
-mod size;
-mod source;
 
 use std::{
     env, fs,
@@ -18,13 +7,17 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
 };
+use textura::{
+    DEFAULT_SIZE, Folder, MAX_SIZE, MAX_SOURCE_BYTES, MIN_SIZE, Options, Overrides, Size, Target,
+    compile, evaluate, size_warning, variant,
+};
 
 fn help() -> String {
     format!(
         "Textura — procedural material compiler
   textura check <file.tex|-> [--seed 7] [--set name=value]...
   textura eval  <file.tex|-> --out <new-directory> [--size {} | --size 1024x512]
-                [--target maps|orm|godot|unreal|unity] [--mesh model.glb [--slot material-name]]
+                [--target {}] [--mesh model.glb [--slot material-name]]
                 [--seed 7] [--set name=value]...
   textura example
   textura --help | --version
@@ -34,9 +27,10 @@ directories are never overwritten.
 --seed and --set render a variant: another seed, or another number or color such as #a04c34
 for a constant that the program defines.
 Included files and images are read from the folder of the program, or the current one with -.",
-        size::DEFAULT_SIZE,
-        size::MIN_SIZE,
-        size::MAX_SIZE
+        DEFAULT_SIZE,
+        Target::ALL.map(Target::name).join("|"),
+        MIN_SIZE,
+        MAX_SIZE
     )
 }
 
@@ -94,10 +88,10 @@ fn run() -> Result<(), String> {
         _ => return Err(help()),
     }
     let file = args.next().ok_or_else(help)?;
-    let mut size = size::Size::new(size::DEFAULT_SIZE, None)?;
+    let mut size = Size::new(DEFAULT_SIZE, None)?;
     let mut out = None;
-    let mut options = export::Options::default();
-    let mut overrides = lang::Overrides::default();
+    let mut options = Options::default();
+    let mut overrides = Overrides::default();
     while let Some(flag) = args.next() {
         match (command.as_str(), flag.as_str()) {
             ("eval", "--size") => size = args.next().ok_or("missing size")?.parse()?,
@@ -144,27 +138,31 @@ fn run() -> Result<(), String> {
     // A longer program is rejected rather than truncated, so a cut-off token can never compile
     // into a different material.
     input
-        .take(source::MAX_BYTES as u64 + 1)
+        .take(MAX_SOURCE_BYTES as u64 + 1)
         .read_to_string(&mut src)
         .map_err(|e| e.to_string())?;
-    if src.len() > source::MAX_BYTES {
-        return Err(format!("source exceeds {} bytes", source::MAX_BYTES));
+    if src.len() > MAX_SOURCE_BYTES {
+        return Err(format!("source exceeds {} bytes", MAX_SOURCE_BYTES));
     }
-    let folder = files::Folder::new(folder);
-    let src = lang::variant(&src, &overrides, &folder)?;
-    let program = lang::compile(&src, &folder)?;
+    let folder = Folder::new(folder);
+    let src = variant(&src, &overrides, &folder)?;
+    let program = compile(&src, &folder)?;
     if command == "check" {
-        println!("OK: {} nodes, seed {}", program.nodes.len(), program.seed);
+        println!(
+            "OK: {} nodes, seed {}",
+            program.node_count(),
+            program.seed()
+        );
         return Ok(());
     }
     let out = out.ok_or("eval requires --out <new-directory>")?;
-    evaluate::evaluate(&program, size, Some(&out), options)?;
+    evaluate(&program, size, Some(&out), options)?;
     println!(
         "OK: {size}, seed {}, preview: {}",
-        program.seed,
+        program.seed(),
         out.join("preview.png").display()
     );
-    if let Some(warning) = render::limit(&program, size.width, size.height) {
+    if let Some(warning) = size_warning(&program, size) {
         eprintln!("textura: warning: {warning}");
     }
     Ok(())

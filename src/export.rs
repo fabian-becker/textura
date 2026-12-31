@@ -1,47 +1,24 @@
 //! Writes a material to a folder: its maps, its source and what the target engine needs.
+mod target;
+
 use crate::{
-    graph::Alpha,
     image::encode_png,
     render::{Maps, normal_rgb},
     source::Source,
 };
 use std::{error::Error, fs::File, io::Write, path::Path};
+pub use target::Target;
+use target::{ORM, Texel};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
-#[derive(Default, Copy, Clone, PartialEq)]
-#[cfg_attr(
-    feature = "mcp",
-    derive(serde::Deserialize, schemars::JsonSchema),
-    serde(rename_all = "lowercase")
-)]
-pub enum Target {
-    #[default]
-    Maps,
-    Orm,
-    Godot,
-    Unreal,
-    Unity,
-}
-
-impl std::str::FromStr for Target {
-    type Err = String;
-    fn from_str(s: &str) -> std::result::Result<Self, String> {
-        match s {
-            "maps" => Ok(Self::Maps),
-            "orm" => Ok(Self::Orm),
-            "godot" => Ok(Self::Godot),
-            "unreal" => Ok(Self::Unreal),
-            "unity" => Ok(Self::Unity),
-            _ => Err("expected --target maps, orm, godot, unreal or unity".into()),
-        }
-    }
-}
-
+/// What to write besides the maps.
 #[derive(Default)]
 pub struct Options {
     pub target: Target,
+    /// A GLB to write a copy of with this material on it.
     pub mesh: Option<std::path::PathBuf>,
+    /// Replace only the material of this name in it.
     pub slot: Option<String>,
 }
 pub struct Bundle {
@@ -50,7 +27,7 @@ pub struct Bundle {
 }
 impl Options {
     // Validate the handoff before rendering or creating a destination.
-    pub fn prepare(self, writing: bool) -> std::result::Result<Bundle, String> {
+    pub(crate) fn prepare(self, writing: bool) -> std::result::Result<Bundle, String> {
         if self.mesh.is_none() && self.slot.is_some() {
             return Err("slot requires mesh".into());
         }
@@ -58,8 +35,11 @@ impl Options {
             return Err("target or mesh export requires out".into());
         }
         // The GLB embeds the written normal map, and glTF only knows OpenGL normals.
-        if self.target == Target::Unreal && self.mesh.is_some() {
-            return Err("mesh does not work with target unreal: a GLB needs OpenGL normals".into());
+        if self.target.spec().green_down && self.mesh.is_some() {
+            return Err(format!(
+                "mesh does not work with target {}: a GLB needs OpenGL normals",
+                self.target.name()
+            ));
         }
         let mesh = self
             .mesh
@@ -70,49 +50,6 @@ impl Options {
             mesh,
         })
     }
-}
-
-// Relative paths let a bundle be copied anywhere inside a Godot 4 project.
-fn godot_material(m: &Maps) -> String {
-    let mut files = vec![
-        ("albedo", "1_base"),
-        ("normal", "2_normal"),
-        ("orm", "3_orm"),
-    ];
-    let mut settings = String::new();
-    if let Some(alpha) = m.alpha {
-        // Holes also show the far side, so a cutout sheet is drawn from both sides.
-        settings += &match alpha {
-            Alpha::Blend => "transparency = 1\n".to_string(),
-            Alpha::Cutout(cut) => {
-                format!("transparency = 2\nalpha_scissor_threshold = {cut:?}\ncull_mode = 2\n")
-            }
-        };
-    }
-    settings += "albedo_texture = ExtResource(\"1_base\")
-normal_enabled = true
-normal_texture = ExtResource(\"2_normal\")
-orm_texture = ExtResource(\"3_orm\")
-";
-    if let Some(strength) = m.emission_strength {
-        files.push(("emission", "4_emission"));
-        settings += &format!(
-            "emission_enabled = true
-emission_energy_multiplier = {strength:?}
-emission_texture = ExtResource(\"4_emission\")
-"
-        );
-    }
-    let steps = files.len() + 1;
-    let resources: String = files
-        .iter()
-        .map(|(name, id)| {
-            format!("[ext_resource type=\"Texture2D\" path=\"{name}.png\" id=\"{id}\"]\n")
-        })
-        .collect();
-    format!(
-        "[gd_resource type=\"ORMMaterial3D\" load_steps={steps} format=3]\n\n{resources}\n[resource]\n{settings}"
-    )
 }
 
 /// Write everything the target needs. Returns the files beyond the five base maps
@@ -129,6 +66,7 @@ pub fn save(
         BitDepth::{Eight, Sixteen},
         ColorType::{Grayscale, Rgb, Rgba},
     };
+    let spec = bundle.target.spec();
     File::create_new(out.join("material.tex"))?.write_all(source.text.as_bytes())?;
     let mut extra = Vec::new();
     for asset in &source.assets {
@@ -159,12 +97,7 @@ pub fn save(
         write("albedo.png", Rgb, Eight, &data)?;
     }
     data.clear();
-    // Unreal reads DirectX normals, whose green points down.
-    let up = if bundle.target == Target::Unreal {
-        -1.0
-    } else {
-        1.0
-    };
+    let up = if spec.green_down { -1.0 } else { 1.0 };
     data.extend((0..m.pixels.len()).flat_map(|i| {
         let [x, y, z] = m.normal(i);
         normal_rgb([x, y * up, z])
@@ -197,32 +130,29 @@ pub fn save(
         write("opacity.png", Grayscale, Eight, &data)?;
         extra.push("opacity.png".into());
     }
-    if bundle.target == Target::Unity {
-        // Mask map of HDRP. A white detail mask lets a detail map act everywhere, as
-        // without a mask map.
-        data.clear();
-        data.extend(
-            m.pixels
-                .iter()
-                .flat_map(|p| [p.metallic, p.ao, 255, 255 - p.roughness]),
-        );
-        write("mask.png", Rgba, Eight, &data)?;
-        extra.push("mask.png".into());
+    let mut packed = spec.packed.to_vec();
+    if bundle.mesh.is_some() && packed.iter().all(|image| image.file != ORM.file) {
+        packed.push(ORM);
     }
-    if !matches!(bundle.target, Target::Maps | Target::Unity) || bundle.mesh.is_some() {
+    for image in packed {
         data.clear();
-        data.extend(
-            m.pixels
-                .iter()
-                .flat_map(|p| [p.ao, p.roughness, p.metallic]),
-        );
-        write("orm.png", Rgb, Eight, &data)?;
-        extra.push("orm.png".into());
+        let color = match image.texel {
+            Texel::Rgb(texel) => {
+                data.extend(m.pixels.iter().flat_map(texel));
+                Rgb
+            }
+            Texel::Rgba(texel) => {
+                data.extend(m.pixels.iter().flat_map(texel));
+                Rgba
+            }
+        };
+        write(image.file, color, Eight, &data)?;
+        extra.push(image.file.into());
     }
     drop(data);
-    if bundle.target == Target::Godot {
-        File::create_new(out.join("material.tres"))?.write_all(godot_material(m).as_bytes())?;
-        extra.push("material.tres".into());
+    if let Some(material) = spec.material {
+        File::create_new(out.join(material.file))?.write_all((material.text)(m).as_bytes())?;
+        extra.push(material.file.into());
     }
     if let Some(model) = bundle.mesh {
         model.save(out, m)?;

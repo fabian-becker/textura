@@ -70,6 +70,7 @@ struct Parser<'a> {
     loaded: Vec<(usize, Option<f32>)>,
 }
 
+/// Compile a program, which may name the `files` it is given. Errors tell the line.
 pub fn compile(src: &str, files: &dyn Files) -> Result<Program> {
     let source = Source::link(src, files)?;
     let mut p = Parser::new(&source)?;

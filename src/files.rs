@@ -5,6 +5,7 @@ use std::{fs::File, io::Read, path::PathBuf};
 /// Largest file accepted, in MiB.
 const MAX_MIB: u64 = 64;
 
+/// A folder on disk that programs may read from.
 pub struct Folder {
     root: PathBuf,
 }

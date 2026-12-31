@@ -138,6 +138,24 @@ README images, gallery, icon source and function thumbnails, run
 
 </details>
 
+<details>
+<summary><b>Use it as a Rust library</b></summary>
+
+The crate is also a library, with the same functions that the command line and the MCP
+server use. Leave out the server's dependencies with `default-features = false`:
+
+```rust
+use textura::{Options, Size, compile, evaluate};
+
+let program = compile("h = fbm(5, 6) pbr(albedo=h, height=h)", &())?;
+let (preview, _) = evaluate(&program, Size::new(256, None)?, None, Options::default())?;
+```
+
+`preview` is a PNG. Pass a folder in place of the first `None` to write the maps, and a
+`Folder` in place of `&()` for programs that include files or name images.
+
+</details>
+
 ## MCP server
 
 One `eval` call returns an inline contact sheet **and** writes the complete material.

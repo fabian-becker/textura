@@ -1,11 +1,4 @@
 //! A session belongs to one stdio connection. Only successful evaluations enter history.
-use crate::{
-    evaluate::evaluate,
-    export::{Options, Target},
-    files::Folder,
-    lang, render,
-    size::{DEFAULT_EXPORT_SIZE, DEFAULT_SIZE, Size},
-};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
@@ -17,6 +10,10 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+use textura::{
+    DEFAULT_EXPORT_SIZE, DEFAULT_SIZE, Folder, Options, Overrides, Size, Target, compile, evaluate,
+    size_warning, variant,
+};
 use tokio::sync::Mutex;
 
 /// Entries kept in the session history, including the active one.
@@ -33,13 +30,13 @@ enum Literal {
     Color(String),
 }
 type Set = Option<BTreeMap<String, Literal>>;
-fn overrides(seed: Option<u32>, set: Set) -> lang::Overrides {
+fn overrides(seed: Option<u32>, set: Set) -> Overrides {
     let text = |value| match value {
         Literal::Number(n) => n.to_string(),
         Literal::Color(text) => text,
     };
     let set = set.unwrap_or_default().into_iter();
-    lang::Overrides {
+    Overrides {
         seed,
         set: set.map(|(name, value)| (name, text(value))).collect(),
     }
@@ -224,9 +221,9 @@ fn render(
     } else {
         None
     };
-    let program = lang::compile(src, &Folder::new(root))?;
+    let program = compile(src, &Folder::new(root))?;
     let (image, extra) = evaluate(&program, size, destination.as_deref(), options)?;
-    let warning = render::limit(&program, size.width, size.height);
+    let warning = size_warning(&program, size);
     let warning = warning.map_or_else(String::new, |text| format!("\nwarning: {text}"));
     let location = destination.map_or_else(
         || "preview only".into(),
@@ -238,8 +235,8 @@ fn render(
     Ok(vec![
         ContentBlock::text(format!(
             "{size}, seed {}, {} nodes; {location}{warning}",
-            program.seed,
-            program.nodes.len()
+            program.seed(),
+            program.node_count()
         )),
         ContentBlock::image(STANDARD.encode(image), "image/png"),
     ])
@@ -257,7 +254,7 @@ impl Textura {
     ) -> CallToolResult {
         self.run(context, move |session, root| {
             let changes = overrides(req.seed, req.set);
-            let code = lang::variant(&req.code, &changes, &Folder::new(&root))?;
+            let code = variant(&req.code, &changes, &Folder::new(&root))?;
             let result = render(
                 root,
                 &code,
@@ -293,7 +290,7 @@ impl Textura {
     ) -> CallToolResult {
         self.run(context, move |session, root| {
             let changes = overrides(req.seed, req.set);
-            let code = lang::variant(session.current()?, &changes, &Folder::new(&root))?;
+            let code = variant(session.current()?, &changes, &Folder::new(&root))?;
             render(
                 root,
                 &code,
